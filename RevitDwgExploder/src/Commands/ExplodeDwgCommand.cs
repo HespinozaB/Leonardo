@@ -123,6 +123,14 @@ public class ExplodeDwgCommand : IExternalCommand
 					// se descartan y se usa la reexportación, que ya viene a la escala real del modelo.
 					if (status == DwgTextImporter.ReadStatus.Ok && texts.Count > 0 && FractionInside(texts, instance, view) >= 0.5)
 					{
+						// Objetos proxy (AutoCAD Architecture, Civil 3D…) que no se pueden leer del archivo: sus
+						// textos se completan con la reexportación de la vista, sin repetir los que ya se leyeron.
+						if (fileCache.ForInstance(instance.Id)?.OpaqueEntities > 0)
+						{
+							int added = AddMissingTexts(texts, roundTrip.Extract(instance));
+							stats.ComplementedTexts += added;
+						}
+
 						textsByInstance[instance.Id] = (texts, false);
 						continue;
 					}
@@ -146,7 +154,8 @@ public class ExplodeDwgCommand : IExternalCommand
 			using (var tx = new Transaction(doc, "Explotar DWGs a Detail Lines"))
 			{
 				FailureHandlingOptions failureOptions = tx.GetFailureHandlingOptions();
-				failureOptions.SetFailuresPreprocessor(new WarningSwallower());
+				var swallower = new WarningSwallower();
+				failureOptions.SetFailuresPreprocessor(swallower);
 				failureOptions.SetClearAfterRollback(true);
 				tx.SetFailureHandlingOptions(failureOptions);
 				tx.Start();
@@ -238,6 +247,10 @@ public class ExplodeDwgCommand : IExternalCommand
 								stats.ExactTexts++;
 							}
 						}
+						else if (!string.IsNullOrWhiteSpace(entry.Text))
+						{
+							stats.FailedTexts++;
+						}
 					}
 
 					stats.Processed++;
@@ -248,7 +261,9 @@ public class ExplodeDwgCommand : IExternalCommand
 				stats.FilledRegions += regions.Created;
 				stats.FillPatterns += regions.CreatedPatterns;
 				stats.FailedRegions += regions.Failed;
-				if (tx.Commit() != TransactionStatus.Committed)
+				TransactionStatus committed = tx.Commit();
+				stats.DeletedOnError += swallower.DeletedOnError;
+				if (committed != TransactionStatus.Committed)
 				{
 					return false;
 				}
@@ -294,6 +309,9 @@ public class ExplodeDwgCommand : IExternalCommand
 		public int DeletedOriginals;
 		public List<string> FailedViews = new List<string>();
 		public int SuppressedDialogs;
+		public int FailedTexts;
+		public int ComplementedTexts;
+		public int DeletedOnError;
 	}
 
 	internal static void ShowSummary(Stats s)
@@ -356,6 +374,21 @@ public class ExplodeDwgCommand : IExternalCommand
 			styles += $"\n{s.ClampedTexts} texto(s) quedaron algo más grandes que en el DWG porque Revit no admite un tamaño menor a esta escala de vista.";
 		}
 
+		if (s.ComplementedTexts > 0)
+		{
+			styles += $"\n{s.ComplementedTexts} texto(s) de objetos proxy (AutoCAD Architecture/Civil 3D…) se recuperaron reexportando la vista.";
+		}
+
+		if (s.FailedTexts > 0)
+		{
+			styles += $"\n{s.FailedTexts} texto(s) no se pudieron crear como TextNote (Revit los rechazó).";
+		}
+
+		if (s.DeletedOnError > 0)
+		{
+			styles += $"\n{s.DeletedOnError} elemento(s) con error se descartaron para no deshacer el resto de la vista.";
+		}
+
 		string ocr = s.OcrTexts > 0
 			? "\n\nOjo: hubo textos creados por OCR (reconocimiento aproximado). Conviene verificarlos."
 			: string.Empty;
@@ -393,23 +426,130 @@ public class ExplodeDwgCommand : IExternalCommand
 				TextAnchorV.Middle => VerticalTextAlignment.Middle,
 				_ => VerticalTextAlignment.Bottom
 			},
-			Rotation = NormalizeAngle(entry.RotationRadians),
+			Rotation = NormalizeAngle(RotationInView(view, entry)),
 			KeepRotatedTextReadable = false
 		};
 
-		try
+		string text = entry.Text.Replace("\r\n", "\r").Replace('\n', '\r');
+		if (TryCreateTextNote(doc, view, entry.Position, text, options))
 		{
-			TextNote.Create(doc, view.Id, entry.Position, entry.Text, options);
 			return true;
 		}
-		catch (Autodesk.Revit.Exceptions.ArgumentException)
+
+		// Segundo intento: punto llevado al plano de la vista (DWG a otra cota, o en alzados/secciones).
+		XYZ projected = ProjectToViewPlane(view, entry.Position);
+		if (projected != null && projected.DistanceTo(entry.Position) > 1E-09 && TryCreateTextNote(doc, view, projected, text, options))
+		{
+			return true;
+		}
+
+		// Tercer intento: el texto en una sola línea y sin caracteres de control.
+		string flat = new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
+		return flat.Length > 0 && TryCreateTextNote(doc, view, projected ?? entry.Position, flat, options);
+	}
+
+	private static bool TryCreateTextNote(Document doc, View view, XYZ position, string text, TextNoteOptions options)
+	{
+		try
+		{
+			return TextNote.Create(doc, view.Id, position, text, options) != null;
+		}
+		catch (Exception)
 		{
 			return false;
 		}
-		catch (Autodesk.Revit.Exceptions.InvalidOperationException)
+	}
+
+	/// <summary>
+	/// Giro del texto respecto al eje horizontal de la vista. Si se conoce su dirección en el modelo se proyecta
+	/// sobre los ejes de la vista (válido en plantas, alzados y secciones); si no, el ángulo ya calculado en planta.
+	/// </summary>
+	private static double RotationInView(View view, DwgTextImporter.DwgTextEntry entry)
+	{
+		try
 		{
-			return false;
+			if (entry.Direction != null && view.RightDirection != null && view.UpDirection != null)
+			{
+				double x = entry.Direction.DotProduct(view.RightDirection);
+				double y = entry.Direction.DotProduct(view.UpDirection);
+				if (Math.Abs(x) + Math.Abs(y) > 1E-06)
+				{
+					return Math.Atan2(y, x);
+				}
+			}
 		}
+		catch (Exception)
+		{
+		}
+
+		return entry.RotationRadians;
+	}
+
+	private static XYZ ProjectToViewPlane(View view, XYZ point)
+	{
+		try
+		{
+			XYZ normal = view.ViewDirection;
+			XYZ origin = view.SketchPlane?.GetPlane()?.Origin ?? view.Origin;
+			if (normal == null || origin == null || point == null)
+			{
+				return null;
+			}
+
+			double d = (point - origin).DotProduct(normal);
+			return point - normal.Multiply(d);
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Agrega a <paramref name="texts"/> los textos de <paramref name="extra"/> que no estén ya (mismo sitio, o el
+	/// mismo contenido cerca). Devuelve cuántos se agregaron.
+	/// </summary>
+	private static int AddMissingTexts(List<DwgTextImporter.DwgTextEntry> texts, List<DwgTextImporter.DwgTextEntry> extra)
+	{
+		if (extra == null || extra.Count == 0)
+		{
+			return 0;
+		}
+
+		static string Norm(string t) => new string((t ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
+		var known = texts.Where(t => t.Position != null).Select(t => (t.Position, Norm(t.Text), Math.Max(t.HeightFeet, 1E-04))).ToList();
+		int added = 0;
+		foreach (DwgTextImporter.DwgTextEntry e in extra)
+		{
+			if (e.Position == null || string.IsNullOrWhiteSpace(e.Text))
+			{
+				continue;
+			}
+
+			string norm = Norm(e.Text);
+			bool duplicate = false;
+			foreach (var (position, knownNorm, height) in known)
+			{
+				double h = Math.Max(height, e.HeightFeet);
+				double dx = position.X - e.Position.X, dy = position.Y - e.Position.Y, dz = position.Z - e.Position.Z;
+				double distance = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+				if (distance < 1.5 * h || (norm.Length > 0 && knownNorm.Contains(norm) && distance < 4.0 * h * Math.Max(1, knownNorm.Length / 4)))
+				{
+					duplicate = true;
+					break;
+				}
+			}
+
+			if (!duplicate)
+			{
+				texts.Add(e);
+				known.Add((e.Position, norm, Math.Max(e.HeightFeet, 1E-04)));
+				added++;
+			}
+		}
+
+		return added;
 	}
 
 	private static double NormalizeAngle(double angle)
@@ -438,11 +578,32 @@ public class ExplodeDwgCommand : IExternalCommand
 			return 1.0;
 		}
 
-		double marginX = (bbox.Max.X - bbox.Min.X) * 0.1;
-		double marginY = (bbox.Max.Y - bbox.Min.Y) * 0.1;
-		int inside = texts.Count(t => t.Position != null
-			&& t.Position.X >= bbox.Min.X - marginX && t.Position.X <= bbox.Max.X + marginX
-			&& t.Position.Y >= bbox.Min.Y - marginY && t.Position.Y <= bbox.Max.Y + marginY);
+		// Se compara en los ejes de la vista (derecha/arriba): en alzados y secciones el CAD está en un plano
+		// vertical y su caja en planta no tiene ancho.
+		XYZ right = view.RightDirection ?? XYZ.BasisX;
+		XYZ up = view.UpDirection ?? XYZ.BasisY;
+		var corners = new List<XYZ>();
+		foreach (double x in new[] { bbox.Min.X, bbox.Max.X })
+		foreach (double y in new[] { bbox.Min.Y, bbox.Max.Y })
+		foreach (double z in new[] { bbox.Min.Z, bbox.Max.Z })
+		{
+			corners.Add(new XYZ(x, y, z));
+		}
+
+		double minU = corners.Min(c => c.DotProduct(right)), maxU = corners.Max(c => c.DotProduct(right));
+		double minV = corners.Min(c => c.DotProduct(up)), maxV = corners.Max(c => c.DotProduct(up));
+		double marginU = (maxU - minU) * 0.1 + 0.01;
+		double marginV = (maxV - minV) * 0.1 + 0.01;
+		int inside = texts.Count(t =>
+		{
+			if (t.Position == null)
+			{
+				return false;
+			}
+
+			double u = t.Position.DotProduct(right), v = t.Position.DotProduct(up);
+			return u >= minU - marginU && u <= maxU + marginU && v >= minV - marginV && v <= maxV + marginV;
+		});
 		return (double)inside / texts.Count;
 	}
 
@@ -1360,6 +1521,13 @@ public class ExplodeDwgCommand : IExternalCommand
 	/// </summary>
 	internal sealed class WarningSwallower : IFailuresPreprocessor
 	{
+		/// <summary>Elementos eliminados por errores sin resolución.</summary>
+		public int DeletedOnError;
+
+		/// <summary>Solo se eliminan resultados de la explosión (nunca el CAD original ni otros elementos).</summary>
+		private static bool IsDeletableResult(Element element) =>
+			element is TextNote || element is FilledRegion || element is DetailCurve;
+
 		public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
 		{
 			bool resolvedErrors = false;
@@ -1376,6 +1544,26 @@ public class ExplodeDwgCommand : IExternalCommand
 					// todo el resultado: se aplica la resolución por defecto, que elimina solo ese elemento.
 					failuresAccessor.ResolveFailure(failure);
 					resolvedErrors = true;
+				}
+				else if (severity == FailureSeverity.Error)
+				{
+					// Error sin resolución: antes Revit mostraba un aviso y, en "Explotar Varios", se cancelaba y se
+					// perdía TODA la vista. Ahora se eliminan solo los elementos creados que fallan.
+					List<ElementId> failing = failure.GetFailingElementIds()
+						.Where(id => IsDeletableResult(failuresAccessor.GetDocument().GetElement(id)))
+						.ToList();
+					if (failing.Count > 0)
+					{
+						try
+						{
+							failuresAccessor.DeleteElements(failing);
+							DeletedOnError += failing.Count;
+							resolvedErrors = true;
+						}
+						catch (Exception)
+						{
+						}
+					}
 				}
 			}
 

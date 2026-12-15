@@ -66,18 +66,20 @@ internal sealed class DwgRoundTripTextExtractor : IDisposable
 				return result;
 			}
 
-			double scale = ResolveScale(bbox);
-			if (scale <= 0.0)
+			// El DWG exportado está en los ejes de la vista: X = derecha, Y = arriba. En plantas coincide con
+			// las coordenadas del modelo; en alzados y secciones se prueba también con el origen de la vista.
+			ViewFrame frame = ViewFrame.Of(_view, bbox);
+			if (!ResolveMapping(frame, out double scale, out double offsetU, out double offsetV))
 			{
 				return result;
 			}
 
-			double z = (bbox.Min.Z + bbox.Max.Z) / 2.0;
 			foreach (RawText raw in _texts)
 			{
-				var position = new XYZ(raw.X * scale, raw.Y * scale, z);
+				double u = raw.X * scale + offsetU, v = raw.Y * scale + offsetV;
+				XYZ position = frame.ToModel(u, v);
 				double height = raw.Height * scale;
-				if (height < 0.0001 || !IsInside(position, bbox) || _existingTextNotes.Contains(position, 0.05))
+				if (height < 0.0001 || !frame.Contains(u, v) || _existingTextNotes.Contains(position, 0.05))
 				{
 					continue;
 				}
@@ -88,6 +90,7 @@ internal sealed class DwgRoundTripTextExtractor : IDisposable
 					Position = position,
 					HeightFeet = height,
 					RotationRadians = raw.Rotation,
+					Direction = (frame.Right * Math.Cos(raw.Rotation) + frame.Up * Math.Sin(raw.Rotation)).Normalize(),
 					AnchorH = raw.AnchorH,
 					AnchorV = raw.AnchorV,
 					WidthFactor = raw.WidthFactor,
@@ -101,6 +104,100 @@ internal sealed class DwgRoundTripTextExtractor : IDisposable
 		}
 
 		return result;
+	}
+
+	/// <summary>Ejes de la vista y caja del CAD expresada en ellos (u = derecha, v = arriba).</summary>
+	private sealed class ViewFrame
+	{
+		public XYZ Right, Up, Normal;
+		public double MinU, MaxU, MinV, MaxV, Depth;
+		public double OriginU, OriginV;
+
+		public static ViewFrame Of(View view, BoundingBoxXYZ bbox)
+		{
+			XYZ right = view.RightDirection ?? XYZ.BasisX;
+			XYZ up = view.UpDirection ?? XYZ.BasisY;
+			XYZ normal = view.ViewDirection ?? XYZ.BasisZ;
+			if (Math.Abs(normal.Z) > 0.999)
+			{
+				// Plantas: la exportación usa las coordenadas internas del proyecto (X/Y), esté o no girada la vista.
+				right = XYZ.BasisX;
+				up = XYZ.BasisY;
+				normal = XYZ.BasisZ;
+			}
+			var corners = new List<XYZ>();
+			foreach (double x in new[] { bbox.Min.X, bbox.Max.X })
+			foreach (double y in new[] { bbox.Min.Y, bbox.Max.Y })
+			foreach (double z in new[] { bbox.Min.Z, bbox.Max.Z })
+			{
+				corners.Add(new XYZ(x, y, z));
+			}
+
+			XYZ origin = view.Origin ?? XYZ.Zero;
+			return new ViewFrame
+			{
+				Right = right,
+				Up = up,
+				Normal = normal,
+				MinU = corners.Min(c => c.DotProduct(right)),
+				MaxU = corners.Max(c => c.DotProduct(right)),
+				MinV = corners.Min(c => c.DotProduct(up)),
+				MaxV = corners.Max(c => c.DotProduct(up)),
+				Depth = (bbox.Min + bbox.Max).DotProduct(normal) / 2.0,
+				OriginU = origin.DotProduct(right),
+				OriginV = origin.DotProduct(up)
+			};
+		}
+
+		public bool IsPlan => Math.Abs(Normal.Z) > 0.999;
+
+		public XYZ ToModel(double u, double v) => Right * u + Up * v + Normal * Depth;
+
+		public bool Contains(double u, double v)
+		{
+			double mu = (MaxU - MinU) * 0.1 + 0.01, mv = (MaxV - MinV) * 0.1 + 0.01;
+			return u >= MinU - mu && u <= MaxU + mu && v >= MinV - mv && v <= MaxV + mv;
+		}
+	}
+
+	/// <summary>Escala (unidades exportadas → pies) y desplazamiento que hacen caer más textos sobre el CAD.</summary>
+	private bool ResolveMapping(ViewFrame frame, out double scale, out double offsetU, out double offsetV)
+	{
+		var candidates = new List<double>(CandidateScales);
+		if (_cadDoc?.Header != null)
+		{
+			double declared = DwgTextImporter.GetFeetPerDwgUnit(_cadDoc.Header.InsUnits);
+			if (declared > 0.0 && !candidates.Any(c => Math.Abs(c - declared) < 1E-09))
+			{
+				candidates.Insert(0, declared);
+			}
+		}
+
+		var offsets = new List<(double U, double V)> { (0.0, 0.0) };
+		if (!frame.IsPlan)
+		{
+			offsets.Add((frame.OriginU, frame.OriginV));
+		}
+
+		scale = 0.0;
+		offsetU = offsetV = 0.0;
+		int bestCount = 0;
+		foreach ((double u0, double v0) in offsets)
+		{
+			foreach (double candidate in candidates)
+			{
+				int count = _texts.Count(t => frame.Contains(t.X * candidate + u0, t.Y * candidate + v0));
+				if (count > bestCount)
+				{
+					bestCount = count;
+					scale = candidate;
+					offsetU = u0;
+					offsetV = v0;
+				}
+			}
+		}
+
+		return bestCount > 0;
 	}
 
 	/// <summary>
@@ -125,10 +222,10 @@ internal sealed class DwgRoundTripTextExtractor : IDisposable
 			}
 
 			// Se exporta en pies: la escala es 1 salvo que los textos indiquen otra cosa.
-			double scale = _texts.Count > 0 ? ResolveScale(bbox) : 1.0;
-			if (scale <= 0.0)
+			double scale = 1.0;
+			if (_texts.Count > 0 && ResolveMapping(ViewFrame.Of(_view, bbox), out double resolved, out _, out _))
 			{
-				scale = 1.0;
+				scale = resolved;
 			}
 
 			var layers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -358,41 +455,6 @@ internal sealed class DwgRoundTripTextExtractor : IDisposable
 		{
 			// Leyendas y vistas de dibujo no admiten recorte: basta con haber ocultado lo demás.
 		}
-	}
-
-	private double ResolveScale(BoundingBoxXYZ bbox)
-	{
-		var candidates = new List<double>(CandidateScales);
-		if (_cadDoc?.Header != null)
-		{
-			double declared = DwgTextImporter.GetFeetPerDwgUnit(_cadDoc.Header.InsUnits);
-			if (declared > 0.0 && !candidates.Any(c => Math.Abs(c - declared) < 1E-09))
-			{
-				candidates.Insert(0, declared);
-			}
-		}
-
-		double best = 0.0;
-		int bestCount = 0;
-		foreach (double candidate in candidates)
-		{
-			int count = 0;
-			foreach (RawText t in _texts)
-			{
-				if (IsInside(t.X * candidate, t.Y * candidate, bbox))
-				{
-					count++;
-				}
-			}
-
-			if (count > bestCount)
-			{
-				bestCount = count;
-				best = candidate;
-			}
-		}
-
-		return bestCount > 0 ? best : 0.0;
 	}
 
 	private static bool IsInside(XYZ point, BoundingBoxXYZ bbox) => IsInside(point.X, point.Y, bbox);

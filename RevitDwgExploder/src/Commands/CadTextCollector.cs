@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using ACadSharp.Objects;
+using ACadSharp.Tables;
 using ACadSharp;
 using ACadSharp.Entities;
 using System.Text.RegularExpressions;
@@ -73,6 +76,45 @@ internal static class CadTextCollector
 		return output;
 	}
 
+	/// <summary>Cuenta las entidades proxy/desconocidas del espacio modelo (y de los bloques que inserta).</summary>
+	public static int CountOpaqueEntities(CadDocument cadDoc)
+	{
+		if (cadDoc?.Entities == null)
+		{
+			return 0;
+		}
+
+		var visited = new HashSet<BlockRecord>();
+		int Count(IEnumerable<Entity> entities, int depth)
+		{
+			int n = 0;
+			foreach (Entity entity in entities)
+			{
+				switch (entity)
+				{
+					case ProxyEntity:
+					case UnknownEntity:
+						n++;
+						break;
+					case Insert insert when insert.Block != null && depth < MaxBlockDepth && visited.Add(insert.Block):
+						n += Count(insert.Block.Entities, depth + 1);
+						break;
+				}
+			}
+
+			return n;
+		}
+
+		try
+		{
+			return Count(cadDoc.Entities, 0);
+		}
+		catch (Exception)
+		{
+			return 0;
+		}
+	}
+
 	private static void CollectFrom(IEnumerable<Entity> entities, List<RawText> output, Matrix4 transform, int depth)
 	{
 		foreach (Entity entity in entities)
@@ -92,6 +134,12 @@ internal static class CadTextCollector
 					break;
 				case MText mText:
 					AddMText(output, mText, transform);
+					break;
+				case Dimension dimension:
+					AddDimension(output, dimension, transform, depth);
+					break;
+				case MultiLeader leader:
+					AddMultiLeader(output, leader, transform, depth);
 					break;
 				case Insert insert:
 					if (depth >= MaxBlockDepth || insert.Block == null)
@@ -125,21 +173,164 @@ internal static class CadTextCollector
 		}
 	}
 
-	private static void AddText(List<RawText> output, TextEntity text, Matrix4 transform)
+	private static void AddText(List<RawText> output, TextEntity text, Matrix4 transform, string valueOverride = null)
 	{
 		GetTextAnchors(text, out TextAnchorH anchorH, out TextAnchorV anchorV, out bool useAlignmentPoint);
 		XYZ point = useAlignmentPoint && text.AlignmentPoint != null ? text.AlignmentPoint : text.InsertPoint;
 		double widthFactor = text.WidthFactor > 0.0 ? text.WidthFactor : text.Style?.Width ?? 1.0;
-		Add(output, text.Value, point, text.Height, text.Rotation, anchorH, anchorV, transform, widthFactor, GetFontName(text.Style), IsBoldStyle(text.Style));
+		Add(output, DecodeSpecials(valueOverride ?? text.Value), point, text.Height, text.Rotation, anchorH, anchorV, transform, widthFactor, GetFontName(text.Style), IsBoldStyle(text.Style));
 	}
 
-	private static void AddMText(List<RawText> output, MText mText, Matrix4 transform)
+	/// <summary>
+	/// Cotas: su texto (y flechas/líneas) está en el bloque anónimo "*D…" que AutoCAD guarda con la cota, ya en
+	/// coordenadas del contenedor. Si el DWG no trae ese bloque, se usa el texto de la cota en su punto medio.
+	/// </summary>
+	private static void AddDimension(List<RawText> output, Dimension dimension, Matrix4 transform, int depth)
+	{
+		int before = output.Count;
+		if (dimension.Block != null && depth < MaxBlockDepth)
+		{
+			try
+			{
+				CollectFrom(dimension.Block.Entities, output, transform, depth + 1);
+			}
+			catch (Exception)
+			{
+			}
+		}
+
+		if (output.Count > before || dimension.TextMiddlePoint == null)
+		{
+			return;
+		}
+
+		try
+		{
+			string measurement = null;
+			try
+			{
+				measurement = dimension.GetMeasurementText();
+			}
+			catch (Exception)
+			{
+			}
+
+			string text = dimension.Text;
+			if (string.IsNullOrWhiteSpace(text))
+			{
+				text = measurement;
+			}
+			else if (text.Contains("<>"))
+			{
+				text = text.Replace("<>", measurement ?? string.Empty);
+			}
+
+			DimensionStyle style = dimension.Style;
+			double height = style?.TextHeight > 0.0 ? style.TextHeight : 2.5;
+			if (style?.ScaleFactor > 0.0)
+			{
+				height *= style.ScaleFactor;
+			}
+
+			var mText = new MText
+			{
+				Value = text ?? string.Empty,
+				InsertPoint = dimension.TextMiddlePoint,
+				Height = height,
+				AlignmentPoint = new XYZ(Math.Cos(dimension.TextRotation), Math.Sin(dimension.TextRotation), 0.0),
+				AttachmentPoint = AttachmentPointType.MiddleCenter
+			};
+			AddMText(output, mText, transform, style?.Style);
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	/// <summary>
+	/// Directrices múltiples (MLEADER): el texto va en su contexto (no en un bloque), y si la directriz lleva un
+	/// bloque (globo, etiqueta), sus atributos con el valor de esta directriz.
+	/// </summary>
+	private static void AddMultiLeader(List<RawText> output, MultiLeader leader, Matrix4 transform, int depth)
+	{
+		MultiLeaderObjectContextData context = leader.ContextData;
+		if (context == null)
+		{
+			return;
+		}
+
+		try
+		{
+			if (!string.IsNullOrWhiteSpace(context.TextLabel) && context.TextLocation != null)
+			{
+				double height = context.TextHeight > 0.0 ? context.TextHeight : leader.Style?.TextHeight > 0.0 ? leader.Style.TextHeight : 2.5;
+				double rotation = context.TextRotation;
+				if (context.Direction != null && Math.Abs(context.Direction.X) + Math.Abs(context.Direction.Y) > 1E-09)
+				{
+					rotation = Math.Atan2(context.Direction.Y, context.Direction.X);
+				}
+
+				AttachmentPointType attachment = context.TextAlignment switch
+				{
+					TextAlignmentType.Center => AttachmentPointType.TopCenter,
+					TextAlignmentType.Right => AttachmentPointType.TopRight,
+					_ => AttachmentPointType.TopLeft
+				};
+				var mText = new MText
+				{
+					Value = context.TextLabel,
+					InsertPoint = context.TextLocation,
+					Height = height,
+					AlignmentPoint = new XYZ(Math.Cos(rotation), Math.Sin(rotation), 0.0),
+					AttachmentPoint = attachment
+				};
+				AddMText(output, mText, transform, context.TextStyle ?? leader.TextStyle);
+			}
+		}
+		catch (Exception)
+		{
+		}
+
+		BlockRecord block = context.BlockContent ?? leader.BlockContent;
+		if (!context.HasContentsBlock || block == null || context.BlockContentLocation == null || depth >= MaxBlockDepth)
+		{
+			return;
+		}
+
+		try
+		{
+			XYZ scale = context.BlockContentScale;
+			if (scale == null || (scale.X == 0.0 && scale.Y == 0.0))
+			{
+				scale = new XYZ(1.0, 1.0, 1.0);
+			}
+
+			Matrix4 blockTransform = transform
+				* Matrix4.CreateTranslation(context.BlockContentLocation)
+				* Matrix4.CreateFromAxisAngle(new XYZ(0.0, 0.0, 1.0), context.BlockContentRotation)
+				* Matrix4.CreateScalingMatrix(scale.X, scale.Y, scale.Z == 0.0 ? 1.0 : scale.Z);
+			CollectFrom(block.Entities, output, blockTransform, depth + 1);
+			foreach (MultiLeader.BlockAttribute attribute in leader.BlockAttributes ?? new List<MultiLeader.BlockAttribute>())
+			{
+				if (attribute?.AttributeDefinition != null && !string.IsNullOrWhiteSpace(attribute.Text))
+				{
+					AddText(output, attribute.AttributeDefinition, blockTransform, attribute.Text);
+				}
+			}
+		}
+		catch (Exception)
+		{
+		}
+	}
+
+	private static void AddMText(List<RawText> output, MText mText, Matrix4 transform, ACadSharp.Tables.TextStyle styleOverride = null)
 	{
 		GetMTextAnchors(mText.AttachmentPoint, out TextAnchorH anchorH, out TextAnchorV anchorV);
-		double widthFactor = mText.Style?.Width > 0.0 ? mText.Style.Width : 1.0;
+		ACadSharp.Tables.TextStyle textStyle = styleOverride ?? mText.Style;
+		double widthFactor = textStyle?.Width > 0.0 ? textStyle.Width : 1.0;
 		double height = mText.Height;
-		string font = GetFontName(mText.Style);
-		bool bold = IsBoldStyle(mText.Style);
+		string font = GetFontName(textStyle);
+		bool bold = IsBoldStyle(textStyle);
 
 		// Formato interno del MTEXT (p.ej. "{\fArial|b1;\H5;SEGURIDAD}"): altura, anchura, fuente y negrita
 		// del primer tramo con formato mandan sobre las del estilo.
@@ -168,13 +359,77 @@ internal static class CadTextCollector
 			bold = f.Groups[2].Value == "1";
 		}
 
-		Add(output, mText.PlainText, mText.InsertPoint, height, mText.Rotation, anchorH, anchorV, transform, widthFactor, font, bold);
+		// Los saltos de línea del MTEXT (\P) se conservan: en Revit son párrafos de la misma nota.
+		string plain = PlainMText(raw);
+		Add(output, plain, mText.InsertPoint, height, mText.Rotation, anchorH, anchorV, transform, widthFactor, font, bold, keepLineBreaks: true);
+	}
+
+	private static readonly Regex UnicodeEscape = new Regex(@"\\[UM]\+([0-9A-Fa-f]{4})", RegexOptions.Compiled);
+
+	/// <summary>Texto sin formato de un MTEXT, con los caracteres especiales (\U+00B0, %%c…) ya decodificados.</summary>
+	internal static string PlainMText(string raw)
+	{
+		if (string.IsNullOrEmpty(raw))
+		{
+			return string.Empty;
+		}
+
+		string decoded = UnicodeEscape.Replace(raw, m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString());
+		string plain;
+		try
+		{
+			plain = new MText { Value = decoded }.PlainText ?? string.Empty;
+		}
+		catch (Exception)
+		{
+			plain = decoded;
+		}
+
+		return DecodeSpecials(plain);
+	}
+
+	private static readonly Regex PercentCode = new Regex("%%(\\d{3}|[cCdDpPuUoO%])", RegexOptions.Compiled);
+
+	/// <summary>Códigos de control de AutoCAD: %%c → Ø, %%d → °, %%p → ±, %%nnn → carácter; %%u/%%o (subrayado) se quitan.</summary>
+	internal static string DecodeSpecials(string value)
+	{
+		if (string.IsNullOrEmpty(value))
+		{
+			return value ?? string.Empty;
+		}
+
+		value = UnicodeEscape.Replace(value, m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString());
+		if (value.IndexOf("%%", StringComparison.Ordinal) < 0)
+		{
+			return value;
+		}
+
+		return PercentCode.Replace(value, m =>
+		{
+			string code = m.Groups[1].Value;
+			switch (char.ToLowerInvariant(code[0]))
+			{
+				case 'c':
+					return "Ø";
+				case 'd':
+					return "°";
+				case 'p':
+					return "±";
+				case '%':
+					return "%";
+				case 'u':
+				case 'o':
+					return string.Empty;
+				default:
+					return int.TryParse(code, out int n) && n > 31 && n < 256 ? ((char)n).ToString() : string.Empty;
+			}
+		});
 	}
 
 	private static void Add(List<RawText> output, string value, XYZ localPoint, double localHeight, double localRotation,
-		TextAnchorH anchorH, TextAnchorV anchorV, Matrix4 transform, double widthFactor, string fontName, bool bold)
+		TextAnchorH anchorH, TextAnchorV anchorV, Matrix4 transform, double widthFactor, string fontName, bool bold, bool keepLineBreaks = false)
 	{
-		string clean = CleanText(value);
+		string clean = keepLineBreaks ? CleanMultiline(value) : CleanText(value);
 		if (clean.Length == 0)
 		{
 			return;
@@ -293,6 +548,18 @@ internal static class CadTextCollector
 		}
 
 		return raw.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Trim();
+	}
+
+	/// <summary>Como <see cref="CleanText"/> pero conserva los saltos de línea (como "\r", el separador de párrafos de Revit).</summary>
+	internal static string CleanMultiline(string raw)
+	{
+		if (string.IsNullOrWhiteSpace(raw))
+		{
+			return string.Empty;
+		}
+
+		IEnumerable<string> lines = raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(l => l.TrimEnd());
+		return string.Join("\r", lines).Trim();
 	}
 
 	private static void GetTextAnchors(TextEntity text, out TextAnchorH anchorH, out TextAnchorV anchorV, out bool useAlignmentPoint)

@@ -30,6 +30,12 @@ internal static class DwgTextImporter
 		public string FontName;
 
 		public bool Bold;
+
+		/// <summary>
+		/// Dirección del texto en coordenadas del modelo (si se conoce). Permite calcular el giro respecto a la
+		/// vista también en alzados y secciones, donde el ángulo en planta no sirve.
+		/// </summary>
+		public XYZ Direction;
 	}
 
 	internal enum ReadStatus
@@ -53,6 +59,12 @@ internal static class DwgTextImporter
 			public List<RawText> Texts;
 
 			public double FeetPerUnit;
+
+			/// <summary>
+			/// Entidades que ACadSharp no sabe interpretar (objetos proxy de AutoCAD Architecture/Civil 3D/MEP,
+			/// entidades personalizadas…). Revit sí muestra su gráfico, que puede incluir textos que no se leen aquí.
+			/// </summary>
+			public int OpaqueEntities;
 		}
 
 		private readonly Dictionary<string, Entry> _byPath = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
@@ -133,6 +145,7 @@ internal static class DwgTextImporter
 			{
 				Cad = cadDocument,
 				Texts = CadTextCollector.Collect(cadDocument),
+				OpaqueEntities = CadTextCollector.CountOpaqueEntities(cadDocument),
 				FeetPerUnit = GetFeetPerDwgUnit(cadDocument.Header?.InsUnits ?? UnitsType.Unitless)
 			};
 			cache.Add(path, entry);
@@ -147,8 +160,19 @@ internal static class DwgTextImporter
 		foreach (RawText raw in entry.Texts)
 		{
 			var local = new XYZ(raw.X * feetPerUnit, raw.Y * feetPerUnit, raw.Z * feetPerUnit);
+			XYZ direction = null;
+			try
+			{
+				XYZ d = transform.OfVector(new XYZ(Math.Cos(raw.Rotation), Math.Sin(raw.Rotation), 0.0));
+				direction = d.GetLength() > 1E-09 ? d.Normalize() : null;
+			}
+			catch (Exception)
+			{
+			}
+
 			texts.Add(new DwgTextEntry
 			{
+				Direction = direction,
 				Text = raw.Text,
 				Position = transform.OfPoint(local),
 				HeightFeet = raw.Height * scale,

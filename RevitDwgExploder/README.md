@@ -36,6 +36,29 @@ python3 tools/make_icons.py   # regenera los iconos (requiere Pillow)
 
 Requiere .NET SDK 6+ (las referencias de la API de Revit 2024 vienen de NuGet, no hace falta tener Revit instalado).
 
+## Cambios de la versión 1.19
+
+### Explotar DWG: textos que no salían como TextNotes
+
+- **Cotas**: su texto (que está en el bloque de la cota) ahora se crea como TextNote. Si el DWG no guarda ese
+  bloque, se usa el valor de la cota en su punto medio.
+- **Directrices múltiples (MLEADER)**: su texto y los atributos de los globos/etiquetas ahora se convierten.
+- **Alzados y secciones**: los textos de un DWG en una vista vertical se descartaban (se comprobaba su posición en
+  planta, donde la vista no tiene ancho) y además salían girados. Ahora se comprueban y se giran en los ejes de la
+  vista. La reexportación (DWG importados) también funciona en estas vistas.
+- **Objetos proxy** (AutoCAD Architecture, Civil 3D, MEP…): si el DWG los tiene, sus textos se completan
+  reexportando la vista, sin repetir los ya leídos.
+- **MTEXT de varias líneas**: se conservan los saltos de línea (antes quedaba todo en una sola línea larga).
+- **Caracteres especiales**: %%c → Ø, %%d → °, %%p → ±, \U+00B0… (antes quedaban como código).
+- Si Revit rechaza un texto, se reintenta en el plano de la vista y en una sola línea; los que aun así fallen se
+  indican en el resumen.
+
+### Explotar Varios DWG's: vistas que quedaban sin explotar
+
+- Un error de Revit sin solución automática (p.ej. un relleno o una línea inválidos) mostraba un aviso que el lote
+  cancelaba, y se **deshacía toda la vista** (líneas, rellenos y textos). Ahora se descarta solo el elemento con
+  error y el resto de la vista se conserva; el resumen indica cuántos se descartaron.
+
 ## Cambios de la versión 1.18
 
 ### Explotar PDF: PDF vinculados cuyo archivo no está
