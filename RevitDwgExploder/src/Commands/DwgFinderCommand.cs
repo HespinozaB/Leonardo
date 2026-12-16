@@ -252,10 +252,11 @@ internal sealed class DwgFinderHandler : IExternalEventHandler
 						failedViews.Add(view.Name);
 					}
 				}
-				catch (Exception)
+				catch (Exception ex)
 				{
 					// Una vista con problemas no detiene el lote.
 					failedViews.Add(view.Name);
+					stats.Errors.Add(ErrorReport.Log($"Vista \"{view.Name}\"", ex));
 				}
 			}
 		}
@@ -603,6 +604,19 @@ public class DwgFinderCommand : IExternalCommand
 
 	/// <summary>Abre (o trae al frente) la ventana de lista en el modo indicado.</summary>
 	internal static Result Show(UIApplication app, FinderMode mode)
+	{
+		try
+		{
+			return ShowCore(app, mode);
+		}
+		catch (Exception ex)
+		{
+			ErrorReport.Show("EMASY", "Abrir la lista (" + mode + ")", ex);
+			return Result.Cancelled;
+		}
+	}
+
+	private static Result ShowCore(UIApplication app, FinderMode mode)
 	{
 		Document doc = app.ActiveUIDocument?.Document;
 		if (doc == null)

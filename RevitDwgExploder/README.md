@@ -36,6 +36,17 @@ python3 tools/make_icons.py   # regenera los iconos (requiere Pillow)
 
 Requiere .NET SDK 6+ (las referencias de la API de Revit 2024 vienen de NuGet, no hace falta tener Revit instalado).
 
+## Cambios de la versión 1.20
+
+### Sin más "Revit no ha podido completar el comando externo"
+
+- Un error inesperado en un DWG ya no detiene "Explotar en Vista Actual": cada DWG, y dentro de cada uno los
+  rellenos, las líneas y los textos, se procesan por separado. Lo que falla se omite, el resto se crea y el resumen
+  dice qué parte falló.
+- Si aun así el comando se detiene, en vez del aviso genérico de Revit se muestra el error real (con "Mostrar
+  detalles") y se guarda en `%TEMP%\EMASY-DWGTools-errores.txt` para poder enviarlo y corregirlo.
+- Lo mismo en Explotar PDF / Imagen y en las ventanas "Explotar Varios…" (las vistas con error se registran).
+
 ## Cambios de la versión 1.19
 
 ### Explotar DWG: textos que no salían como TextNotes

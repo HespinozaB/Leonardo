@@ -25,6 +25,23 @@ public class ExplodePdfCommand : IExternalCommand
 
 	public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
 	{
+		try
+		{
+			return Run(commandData, ref message);
+		}
+		catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+		{
+			return Result.Cancelled;
+		}
+		catch (Exception ex)
+		{
+			ErrorReport.Show("Explotar PDF", "Explotar PDF", ex);
+			return Result.Cancelled;
+		}
+	}
+
+	private static Result Run(ExternalCommandData commandData, ref string message)
+	{
 		UIDocument uiDoc = commandData.Application.ActiveUIDocument;
 		Document doc = uiDoc.Document;
 		View view = uiDoc.ActiveView;

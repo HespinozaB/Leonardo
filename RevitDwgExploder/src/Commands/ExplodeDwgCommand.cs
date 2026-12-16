@@ -35,6 +35,23 @@ public class ExplodeDwgCommand : IExternalCommand
 
 	public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
 	{
+		try
+		{
+			return Run(commandData, ref message);
+		}
+		catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+		{
+			return Result.Cancelled;
+		}
+		catch (Exception ex)
+		{
+			ErrorReport.Show("Explotar DWGs", "Explotar en Vista Actual", ex);
+			return Result.Cancelled;
+		}
+	}
+
+	private static Result Run(ExternalCommandData commandData, ref string message)
+	{
 		UIDocument uiDoc = commandData.Application.ActiveUIDocument;
 		Document doc = uiDoc.Document;
 		View view = uiDoc.ActiveView;
@@ -88,7 +105,17 @@ public class ExplodeDwgCommand : IExternalCommand
 		// y solo si algún CAD tiene rellenos (la mayoría de detalles son solo líneas y textos).
 		var samplers = new Dictionary<ElementId, ViewColorSampler>();
 		List<ImportInstance> withFills = targets.Where(t => ViewColorSampler.HasFills(t, view)).ToList();
-		ViewColorSampler viewSampler = withFills.Count > 0 ? ViewColorSampler.Capture(doc, view, withFills) : null;
+		ViewColorSampler viewSampler = null;
+		try
+		{
+			viewSampler = withFills.Count > 0 ? ViewColorSampler.Capture(doc, view, withFills) : null;
+		}
+		catch (Exception ex)
+		{
+			// Sin imagen de colores se usan los colores del DWG.
+			stats.Errors.Add(ErrorReport.Log("Lectura de colores de la vista", ex));
+		}
+
 		foreach (ImportInstance instance in withFills)
 		{
 			samplers[instance.Id] = viewSampler;
@@ -101,172 +128,23 @@ public class ExplodeDwgCommand : IExternalCommand
 			{
 				foreach (ImportInstance instance in targets)
 				{
-					manualPaths.TryGetValue(instance.Id, out string path);
-					DwgTextImporter.ReadStatus status = DwgTextImporter.TryReadTexts(doc, instance, fileCache, out List<DwgTextImporter.DwgTextEntry> texts, path);
-					if (fileCache.ForInstance(instance.Id) == null)
+					try
 					{
-						// Sin DWG original: los hatch (con su patrón) se leen de la vista reexportada a DWG.
-						exportedHatches[instance.Id] = roundTrip.ExtractHatches(instance);
+						ReadInstanceTexts(doc, view, instance, manualPaths, fileCache, roundTrip, exportedHatches, textsByInstance, stats);
 					}
-					switch (status)
+					catch (Exception ex)
 					{
-						case DwgTextImporter.ReadStatus.NotLinked:
-							stats.NotLinked++;
-							break;
-						case DwgTextImporter.ReadStatus.FileNotFound:
-						case DwgTextImporter.ReadStatus.ReadError:
-							stats.Unreadable++;
-							break;
+						// Un DWG ilegible no detiene a los demás: se explota sin textos.
+						stats.Errors.Add(ErrorReport.Log($"Lectura de textos de \"{SafeName(doc, instance)}\"", ex));
+						textsByInstance[instance.Id] = (new List<DwgTextImporter.DwgTextEntry>(), false);
 					}
-
-					// Si los textos leídos del DWG no caen sobre el CAD (unidades o escala de inserción distintas),
-					// se descartan y se usa la reexportación, que ya viene a la escala real del modelo.
-					if (status == DwgTextImporter.ReadStatus.Ok && texts.Count > 0 && FractionInside(texts, instance, view) >= 0.5)
-					{
-						// Objetos proxy (AutoCAD Architecture, Civil 3D…) que no se pueden leer del archivo: sus
-						// textos se completan con la reexportación de la vista, sin repetir los que ya se leyeron.
-						if (fileCache.ForInstance(instance.Id)?.OpaqueEntities > 0)
-						{
-							int added = AddMissingTexts(texts, roundTrip.Extract(instance));
-							stats.ComplementedTexts += added;
-						}
-
-						textsByInstance[instance.Id] = (texts, false);
-						continue;
-					}
-
-					List<DwgTextImporter.DwgTextEntry> roundTripTexts = roundTrip.Extract(instance);
-					if (roundTripTexts.Count > 0)
-					{
-						textsByInstance[instance.Id] = (roundTripTexts, false);
-						continue;
-					}
-
-					// OCR (lento) solo si la exportación falló; si funcionó y no hay textos, el CAD no tiene textos.
-					textsByInstance[instance.Id] = roundTrip.ExportFailed
-						? (DwgTextImageOcr.Recognize(doc, view, instance), true)
-						: (new List<DwgTextImporter.DwgTextEntry>(), false);
 				}
 			}
 
-			// 2) Crear la geometría y los textos nativos en una sola transacción (un solo "deshacer").
-			var createdTextKeys = new HashSet<string>(StringComparer.Ordinal);
-			using (var tx = new Transaction(doc, "Explotar DWGs a Detail Lines"))
+			CreateAll(doc, view, targets, shortCurveTolerance, minLength, scalePolicy, stats, fileCache, exportedHatches, textsByInstance, samplers, out bool committed);
+			if (!committed)
 			{
-				FailureHandlingOptions failureOptions = tx.GetFailureHandlingOptions();
-				var swallower = new WarningSwallower();
-				failureOptions.SetFailuresPreprocessor(swallower);
-				failureOptions.SetClearAfterRollback(true);
-				tx.SetFailureHandlingOptions(failureOptions);
-				tx.Start();
-
-				// Textos del DWG más pequeños que lo que Revit permite a la escala de la vista: se ofrece
-				// ajustar la escala de la vista para que conserven su tamaño relativo al dibujo.
-				double minTextSize = MinTextSizeFeet;
-				AdjustViewScaleIfNeeded(view, textsByInstance.Values.SelectMany(v => v.Texts), minTextSize, stats, scalePolicy);
-				var textTypeCache = new TextNoteTypeCache(doc, view.Scale, minTextSize);
-
-				var lineStyles = new LineStyleMapper(doc);
-				var regions = new FilledRegionBuilder(doc, view, shortCurveTolerance);
-				var layers = new LayerLookup(doc);
-				var geometryOptions = new Options
-				{
-					View = view,
-					ComputeReferences = false,
-					IncludeNonVisibleObjects = false
-				};
-
-				foreach (ImportInstance instance in targets)
-				{
-					DwgTextImporter.FileCache.Entry source = fileCache.ForInstance(instance.Id);
-					samplers.TryGetValue(instance.Id, out ViewColorSampler sampler);
-
-					// a) Hatch del DWG → Filled Regions (se crean primero para que queden debajo de líneas y textos).
-					var hatchAreas = new HatchAreaIndex(Math.Max(minLength * 2.0, 0.003));
-					List<HatchRegion> hatches = source != null
-						? DwgHatchReader.Read(source.Cad, fileCache.FeetPerUnitFor(instance.Id), instance.GetTransform())
-						: exportedHatches.TryGetValue(instance.Id, out var exported) ? exported : new List<HatchRegion>();
-					{
-						ApplySampledColors(hatches, sampler);
-						foreach (HatchRegion hatch in hatches)
-						{
-							if (regions.Create(hatch))
-							{
-								hatchAreas.Add(hatch);
-							}
-						}
-					}
-
-					// b) Geometría del CAD → Detail Lines (sin las líneas/rellenos de los hatch ya convertidos).
-					var curves = new List<(Curve Curve, ElementId StyleId)>();
-					var fills = new List<(GeometryObject Fill, ElementId StyleId)>();
-					GeometryElement geometry = instance.get_Geometry(geometryOptions);
-					if (geometry != null)
-					{
-						var seen = new HashSet<(long, long, long, long, long, long, long)>();
-						CollectCurves(geometry, curves, fills, seen, minLength, ref stats.Skipped);
-						ConvertFills(fills, hatchAreas, regions, layers, curves, seen, minLength, stats, sampler);
-						if (!hatchAreas.IsEmpty)
-						{
-							int before = curves.Count;
-							curves.RemoveAll(c => hatchAreas.IsPatternLine(layers.NameOf(c.StyleId), c.Curve));
-							stats.HatchLinesReplaced += before - curves.Count;
-						}
-					}
-
-					DwgLinetypeIndex linetypes = null;
-					if (source != null)
-					{
-						linetypes = DwgLinetypeIndex.Build(source.Cad, fileCache.FeetPerUnitFor(instance.Id), instance.GetTransform(), view.Scale);
-					}
-
-					CreateDetailCurves(doc, view, curves, lineStyles, linetypes, stats);
-
-					// c) Textos (al final, por encima de todo).
-					var (texts, isOcr) = textsByInstance[instance.Id];
-					foreach (DwgTextImporter.DwgTextEntry entry in texts)
-					{
-						if (!createdTextKeys.Add(TextKey(entry)))
-						{
-							continue;
-						}
-
-						if (textTypeCache.IsBelowMinimum(entry.HeightFeet))
-						{
-							stats.ClampedTexts++;
-						}
-
-						if (CreateTextNote(doc, view, entry, textTypeCache))
-						{
-							if (isOcr)
-							{
-								stats.OcrTexts++;
-							}
-							else
-							{
-								stats.ExactTexts++;
-							}
-						}
-						else if (!string.IsNullOrWhiteSpace(entry.Text))
-						{
-							stats.FailedTexts++;
-						}
-					}
-
-					stats.Processed++;
-				}
-
-				stats.CreatedStyles += lineStyles.CreatedStyles;
-				stats.CreatedPatterns += lineStyles.CreatedPatterns;
-				stats.FilledRegions += regions.Created;
-				stats.FillPatterns += regions.CreatedPatterns;
-				stats.FailedRegions += regions.Failed;
-				TransactionStatus committed = tx.Commit();
-				stats.DeletedOnError += swallower.DeletedOnError;
-				if (committed != TransactionStatus.Committed)
-				{
-					return false;
-				}
+				return false;
 			}
 		}
 		finally
@@ -275,6 +153,234 @@ public class ExplodeDwgCommand : IExternalCommand
 		}
 
 		return true;
+	}
+
+	private static string SafeName(Document doc, ImportInstance instance)
+	{
+		try
+		{
+			return doc.GetElement(instance.GetTypeId())?.Name ?? instance.Id.ToString();
+		}
+		catch (Exception)
+		{
+			return instance.Id.ToString();
+		}
+	}
+
+	private static void ReadInstanceTexts(Document doc, View view, ImportInstance instance, Dictionary<ElementId, string> manualPaths,
+		DwgTextImporter.FileCache fileCache, DwgRoundTripTextExtractor roundTrip, Dictionary<ElementId, List<HatchRegion>> exportedHatches,
+		Dictionary<ElementId, (List<DwgTextImporter.DwgTextEntry> Texts, bool IsOcr)> textsByInstance, Stats stats)
+	{
+		manualPaths.TryGetValue(instance.Id, out string path);
+		DwgTextImporter.ReadStatus status = DwgTextImporter.TryReadTexts(doc, instance, fileCache, out List<DwgTextImporter.DwgTextEntry> texts, path);
+		if (fileCache.ForInstance(instance.Id) == null)
+		{
+			// Sin DWG original: los hatch (con su patrón) se leen de la vista reexportada a DWG.
+			exportedHatches[instance.Id] = roundTrip.ExtractHatches(instance);
+		}
+		switch (status)
+		{
+			case DwgTextImporter.ReadStatus.NotLinked:
+				stats.NotLinked++;
+				break;
+			case DwgTextImporter.ReadStatus.FileNotFound:
+			case DwgTextImporter.ReadStatus.ReadError:
+				stats.Unreadable++;
+				break;
+		}
+
+		// Si los textos leídos del DWG no caen sobre el CAD (unidades o escala de inserción distintas),
+		// se descartan y se usa la reexportación, que ya viene a la escala real del modelo.
+		if (status == DwgTextImporter.ReadStatus.Ok && texts.Count > 0 && FractionInside(texts, instance, view) >= 0.5)
+		{
+			// Objetos proxy (AutoCAD Architecture, Civil 3D…) que no se pueden leer del archivo: sus
+			// textos se completan con la reexportación de la vista, sin repetir los que ya se leyeron.
+			if (fileCache.ForInstance(instance.Id)?.OpaqueEntities > 0)
+			{
+				int added = AddMissingTexts(texts, roundTrip.Extract(instance));
+				stats.ComplementedTexts += added;
+			}
+
+			textsByInstance[instance.Id] = (texts, false);
+			return;
+		}
+
+		List<DwgTextImporter.DwgTextEntry> roundTripTexts = roundTrip.Extract(instance);
+		if (roundTripTexts.Count > 0)
+		{
+			textsByInstance[instance.Id] = (roundTripTexts, false);
+			return;
+		}
+
+		// OCR (lento) solo si la exportación falló; si funcionó y no hay textos, el CAD no tiene textos.
+		textsByInstance[instance.Id] = roundTrip.ExportFailed
+			? (DwgTextImageOcr.Recognize(doc, view, instance), true)
+			: (new List<DwgTextImporter.DwgTextEntry>(), false);
+	}
+
+	private static void CreateAll(Document doc, View view, List<ImportInstance> targets, double shortCurveTolerance, double minLength,
+		ScalePolicy scalePolicy, Stats stats, DwgTextImporter.FileCache fileCache, Dictionary<ElementId, List<HatchRegion>> exportedHatches,
+		Dictionary<ElementId, (List<DwgTextImporter.DwgTextEntry> Texts, bool IsOcr)> textsByInstance, Dictionary<ElementId, ViewColorSampler> samplers,
+		out bool committed)
+	{
+		committed = false;
+		// 2) Crear la geometría y los textos nativos en una sola transacción (un solo "deshacer").
+		var createdTextKeys = new HashSet<string>(StringComparer.Ordinal);
+		using (var tx = new Transaction(doc, "Explotar DWGs a Detail Lines"))
+		{
+			FailureHandlingOptions failureOptions = tx.GetFailureHandlingOptions();
+			var swallower = new WarningSwallower();
+			failureOptions.SetFailuresPreprocessor(swallower);
+			failureOptions.SetClearAfterRollback(true);
+			tx.SetFailureHandlingOptions(failureOptions);
+			tx.Start();
+
+			// Textos del DWG más pequeños que lo que Revit permite a la escala de la vista: se ofrece
+			// ajustar la escala de la vista para que conserven su tamaño relativo al dibujo.
+			double minTextSize = MinTextSizeFeet;
+			try
+			{
+				AdjustViewScaleIfNeeded(view, textsByInstance.Values.SelectMany(v => v.Texts), minTextSize, stats, scalePolicy);
+			}
+			catch (Exception ex)
+			{
+				stats.Errors.Add(ErrorReport.Log("Ajuste de escala de la vista", ex));
+			}
+
+			var textTypeCache = new TextNoteTypeCache(doc, view.Scale, minTextSize);
+
+			var lineStyles = new LineStyleMapper(doc);
+			var regions = new FilledRegionBuilder(doc, view, shortCurveTolerance);
+			var layers = new LayerLookup(doc);
+			var geometryOptions = new Options
+			{
+				View = view,
+				ComputeReferences = false,
+				IncludeNonVisibleObjects = false
+			};
+
+			foreach (ImportInstance instance in targets)
+			{
+				DwgTextImporter.FileCache.Entry source = fileCache.ForInstance(instance.Id);
+				samplers.TryGetValue(instance.Id, out ViewColorSampler sampler);
+
+				string name = SafeName(doc, instance);
+
+				// a) Hatch del DWG → Filled Regions (se crean primero para que queden debajo de líneas y textos).
+				var hatchAreas = new HatchAreaIndex(Math.Max(minLength * 2.0, 0.003));
+				try
+				{
+					List<HatchRegion> hatches = source != null
+						? DwgHatchReader.Read(source.Cad, fileCache.FeetPerUnitFor(instance.Id), instance.GetTransform())
+						: exportedHatches.TryGetValue(instance.Id, out var exported) ? exported : new List<HatchRegion>();
+					ApplySampledColors(hatches, sampler);
+					foreach (HatchRegion hatch in hatches)
+					{
+						if (regions.Create(hatch))
+						{
+							hatchAreas.Add(hatch);
+						}
+					}
+				}
+				catch (Exception ex)
+				{
+					stats.Errors.Add(ErrorReport.Log($"Rellenos (hatch) de \"{name}\"", ex));
+				}
+
+				// b) Geometría del CAD → Detail Lines (sin las líneas/rellenos de los hatch ya convertidos).
+				try
+				{
+				var curves = new List<(Curve Curve, ElementId StyleId)>();
+				var fills = new List<(GeometryObject Fill, ElementId StyleId)>();
+				GeometryElement geometry = instance.get_Geometry(geometryOptions);
+				if (geometry != null)
+				{
+					var seen = new HashSet<(long, long, long, long, long, long, long)>();
+					CollectCurves(geometry, curves, fills, seen, minLength, ref stats.Skipped);
+					ConvertFills(fills, hatchAreas, regions, layers, curves, seen, minLength, stats, sampler);
+					if (!hatchAreas.IsEmpty)
+					{
+						int before = curves.Count;
+						curves.RemoveAll(c => hatchAreas.IsPatternLine(layers.NameOf(c.StyleId), c.Curve));
+						stats.HatchLinesReplaced += before - curves.Count;
+					}
+				}
+
+				DwgLinetypeIndex linetypes = null;
+				if (source != null)
+				{
+					linetypes = DwgLinetypeIndex.Build(source.Cad, fileCache.FeetPerUnitFor(instance.Id), instance.GetTransform(), view.Scale);
+				}
+
+				CreateDetailCurves(doc, view, curves, lineStyles, linetypes, stats);
+				}
+				catch (Exception ex)
+				{
+					stats.Errors.Add(ErrorReport.Log($"Líneas y rellenos de \"{name}\"", ex));
+				}
+
+				// c) Textos (al final, por encima de todo).
+				if (!textsByInstance.TryGetValue(instance.Id, out var textInfo))
+				{
+					textInfo = (new List<DwgTextImporter.DwgTextEntry>(), false);
+				}
+
+				var (texts, isOcr) = textInfo;
+				int textErrors = 0;
+				foreach (DwgTextImporter.DwgTextEntry entry in texts)
+				{
+					if (!createdTextKeys.Add(TextKey(entry)))
+					{
+						continue;
+					}
+
+					if (textTypeCache.IsBelowMinimum(entry.HeightFeet))
+					{
+						stats.ClampedTexts++;
+					}
+
+					bool created;
+					try
+					{
+						created = CreateTextNote(doc, view, entry, textTypeCache);
+					}
+					catch (Exception ex)
+					{
+						created = false;
+						if (textErrors++ == 0)
+						{
+							stats.Errors.Add(ErrorReport.Log($"Textos de \"{name}\"", ex));
+						}
+					}
+
+					if (created)
+					{
+						if (isOcr)
+						{
+							stats.OcrTexts++;
+						}
+						else
+						{
+							stats.ExactTexts++;
+						}
+					}
+					else if (!string.IsNullOrWhiteSpace(entry.Text))
+					{
+						stats.FailedTexts++;
+					}
+				}
+
+				stats.Processed++;
+			}
+
+			stats.CreatedStyles += lineStyles.CreatedStyles;
+			stats.CreatedPatterns += lineStyles.CreatedPatterns;
+			stats.FilledRegions += regions.Created;
+			stats.FillPatterns += regions.CreatedPatterns;
+			stats.FailedRegions += regions.Failed;
+			committed = tx.Commit() == TransactionStatus.Committed;
+			stats.DeletedOnError += swallower.DeletedOnError;
+		}
 	}
 
 	/// <summary>Qué hacer si los textos del DWG son demasiado pequeños para la escala de la vista.</summary>
@@ -312,6 +418,7 @@ public class ExplodeDwgCommand : IExternalCommand
 		public int FailedTexts;
 		public int ComplementedTexts;
 		public int DeletedOnError;
+		public List<string> Errors = new List<string>();
 	}
 
 	internal static void ShowSummary(Stats s)
@@ -400,7 +507,8 @@ public class ExplodeDwgCommand : IExternalCommand
 			$"TextNotes con texto exacto: {s.ExactTexts}\n" +
 			$"TextNotes por OCR (aproximados): {s.OcrTexts}" +
 			styles + notLinked + unreadable +
-			(s.DeletedOriginals > 0 ? string.Empty : "\n\nLos DWG originales no se modificaron ni se eliminaron.") + ocr);
+			(s.DeletedOriginals > 0 ? string.Empty : "\n\nLos DWG originales no se modificaron ni se eliminaron.") + ocr +
+			ErrorReport.Summary(s.Errors));
 	}
 
 	// ---------------------------------------------------------------- Textos

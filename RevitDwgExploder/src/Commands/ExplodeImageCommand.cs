@@ -27,6 +27,23 @@ public class ExplodeImageCommand : IExternalCommand
 
 	public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
 	{
+		try
+		{
+			return Run(commandData, ref message);
+		}
+		catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+		{
+			return Result.Cancelled;
+		}
+		catch (Exception ex)
+		{
+			ErrorReport.Show("Explotar Imagen", "Explotar Imagen", ex);
+			return Result.Cancelled;
+		}
+	}
+
+	private static Result Run(ExternalCommandData commandData, ref string message)
+	{
 		UIDocument uiDoc = commandData.Application.ActiveUIDocument;
 		Document doc = uiDoc.Document;
 		double shortCurve = commandData.Application.Application.ShortCurveTolerance;
