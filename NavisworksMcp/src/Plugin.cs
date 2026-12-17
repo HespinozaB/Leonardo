@@ -146,7 +146,7 @@ internal sealed class StatusForm : Form
 
 	public StatusForm()
 	{
-		Text = "MCP para Claude · Navisworks 2027";
+		Text = "MCP para Claude · " + NwApp.Title;
 		FormBorderStyle = FormBorderStyle.FixedDialog;
 		MaximizeBox = false;
 		MinimizeBox = false;

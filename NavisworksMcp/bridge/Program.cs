@@ -96,7 +96,7 @@ internal static class Program
 				{
 					["code"] = -32000,
 					["message"] = "No se pudo conectar con Navisworks en " + _endpoint +
-						". Abre Navisworks 2027 con el plugin MCP instalado (pestaña Complementos → MCP Claude) y vuelve a intentarlo. " +
+						". Abre Navisworks con el plugin MCP instalado (pestaña Complementos de herramientas → MCP Claude) y vuelve a intentarlo. " +
 						"Detalle: " + lastError?.Message,
 				},
 			}));

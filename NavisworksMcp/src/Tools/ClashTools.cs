@@ -133,7 +133,7 @@ internal static class ClashTools
 				.Set("distance", Math.Round(r.Distance, 6))
 				.Set("center", Items.Point(r.Center))
 				.Set("description", r.Description)
-				.Set("assigned_to", r.AssignedTo != null && r.AssignedTo.Assigned ? r.AssignedTo.DisplayName : null)
+				.Set("assigned_to", AssignedName(r))
 				.Set("created", r.CreatedTime?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
 			if (withItems)
 			{
@@ -152,6 +152,12 @@ internal static class ClashTools
 
 		return result.Set("results", list);
 	}
+
+#if CLASH_ASSIGNEE
+	private static string AssignedName(ClashResult r) => r.AssignedTo != null && r.AssignedTo.Assigned ? r.AssignedTo.DisplayName : null;
+#else
+	private static string AssignedName(ClashResult r) => string.IsNullOrEmpty(r.AssignedTo) ? null : r.AssignedTo;
+#endif
 
 	private static JObj Brief(Items items, ModelItem item)
 	{
@@ -207,12 +213,17 @@ internal static class ClashTools
 				throw new ToolException("status debe ser New, Active, Reviewed, Approved o Resolved.");
 			}
 
+			#if CLASH_ASSIGNEE
 			data.TestsEditResultStatus(result, parsed, new Assignee(Environment.UserName));
+#else
+			data.TestsEditResultStatus(result, parsed);
+#endif
 		}
 
 		if (a.Has("assigned_to"))
 		{
-			string assignee = a.Str("assigned_to");
+string assignee = a.Str("assigned_to");
+#if CLASH_ASSIGNEE
 			var who = new Assignee(assignee ?? "");
 			if (assignee == null)
 			{
@@ -220,6 +231,9 @@ internal static class ClashTools
 			}
 
 			data.TestsEditResultAssignedTo(result, who);
+#else
+			data.TestsEditResultAssignedTo(result, assignee ?? "");
+#endif
 		}
 
 		if (a.Has("description"))

@@ -2,6 +2,10 @@
 
   <PropertyGroup>
     <AssemblyName>NavisworksMcp</AssemblyName>
+    <NavisworksYear Condition="'$(NavisworksYear)' == ''">2027</NavisworksYear>
+    <DefineConstants>$(DefineConstants);NW$(NavisworksYear)</DefineConstants>
+    <!-- Desde 2026 los responsables de Clash son objetos Assignee (antes, texto). -->
+    <DefineConstants Condition="$(NavisworksYear) &gt;= 2026">$(DefineConstants);CLASH_ASSIGNEE</DefineConstants>
     <RootNamespace>NavisworksMcp</RootNamespace>
     <TargetFramework>net48</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
@@ -12,9 +16,9 @@
     <FileVersion>1.0.0.0</FileVersion>
     <Product>EMASY</Product>
     <Company>EMASY</Company>
-    <Description>Servidor MCP (Model Context Protocol) dentro de Navisworks 2027: expone el modelo a Claude y a otros clientes MCP.</Description>
+    <Description>Servidor MCP (Model Context Protocol) dentro de Navisworks $(NavisworksYear): expone el modelo a Claude y a otros clientes MCP.</Description>
     <!-- Navisworks carga Plugins\<Nombre>\<Nombre>.dll: la carpeta debe llamarse como el ensamblado. -->
-    <OutputPath>bin\$(Configuration)\NavisworksMcp\</OutputPath>
+    <OutputPath>bin\$(Configuration)\$(NavisworksYear)\NavisworksMcp\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;installer/**;bridge/**</DefaultItemExcludes>
@@ -22,7 +26,7 @@
 
   <ItemGroup>
     <!-- Ensamblados de referencia de Navisworks 2027 (no se copian a la salida). -->
-    <PackageReference Include="Speckle.Navisworks.API" Version="2027.0.0" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="Speckle.Navisworks.API" Version="$(NavisworksYear).0.0" PrivateAssets="all" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 

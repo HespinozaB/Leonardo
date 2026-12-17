@@ -16,13 +16,16 @@ using System.Windows.Forms;
 namespace EmasyInstaller;
 
 /// <summary>
-/// Instalador del servidor MCP para Navisworks 2027: copia el plugin a la carpeta de plugins del usuario
-/// (Manage y, si está instalado, Simulate), quita la marca de "descargado de Internet" y, opcionalmente,
+/// Instalador del servidor MCP para Navisworks 2024-2027: detecta las versiones instaladas (Manage y Simulate),
+/// copia a cada una el plugin compilado para ella, quita la marca de "descargado de Internet" y, opcionalmente,
 /// registra el servidor en Claude Desktop.
 /// </summary>
 internal static class Program
 {
-	private const string Year = "2027";
+	/// <summary>Versiones incluidas en el instalador (una carpeta por año dentro de payload.zip).</summary>
+	private static readonly string[] Years = { "2027", "2026", "2025", "2024" };
+
+	private static readonly string[] Products = { "Manage", "Simulate" };
 
 	private const string PluginFolderName = "NavisworksMcp";
 
@@ -30,19 +33,43 @@ internal static class Program
 
 	private static string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-	/// <summary>Carpetas de plugins por usuario: %AppData%\Autodesk Navisworks Manage 2027\Plugins.</summary>
-	internal static IEnumerable<string> PluginRoots()
+	/// <summary>Navisworks instalados, del más nuevo al más antiguo: (año, producto, carpeta de plugins del usuario).</summary>
+	internal static List<(string Year, string Product, string PluginRoot)> Targets()
 	{
-		yield return Path.Combine(AppData, $"Autodesk Navisworks Manage {Year}", "Plugins");
 		string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-		if (Directory.Exists(Path.Combine(programFiles, "Autodesk", $"Navisworks Simulate {Year}")) ||
-			Directory.Exists(Path.Combine(AppData, $"Autodesk Navisworks Simulate {Year}")))
+		var found = new List<(string, string, string)>();
+		foreach (string year in Years)
 		{
-			yield return Path.Combine(AppData, $"Autodesk Navisworks Simulate {Year}", "Plugins");
+			foreach (string product in Products)
+			{
+				if (Directory.Exists(Path.Combine(programFiles, "Autodesk", $"Navisworks {product} {year}")) ||
+					Directory.Exists(Path.Combine(AppData, $"Autodesk Navisworks {product} {year}")))
+				{
+					found.Add((year, product, Path.Combine(AppData, $"Autodesk Navisworks {product} {year}", "Plugins")));
+				}
+			}
+		}
+
+		return found;
+	}
+
+	internal static string Detected
+	{
+		get
+		{
+			var t = Targets();
+			return t.Count == 0 ? "No se encontró Navisworks 2024-2027." : string.Join(", ", t.Select(x => $"Navisworks {x.Product} {x.Year}"));
 		}
 	}
 
-	private static string MainTarget => Path.Combine(PluginRoots().First(), PluginFolderName);
+	private static string MainTarget
+	{
+		get
+		{
+			var t = Targets();
+			return t.Count == 0 ? null : Path.Combine(t[0].PluginRoot, PluginFolderName);
+		}
+	}
 
 	internal static string BridgePath => Path.Combine(MainTarget, "NavisworksMcp.Bridge.exe");
 
@@ -72,16 +99,21 @@ internal static class Program
 		return 0;
 	}
 
-	internal static string TargetFolder => MainTarget;
-
-	internal static bool IsInstalled => File.Exists(Path.Combine(MainTarget, "NavisworksMcp.dll"));
+	internal static bool IsInstalled => Targets().Any(t => File.Exists(Path.Combine(t.PluginRoot, PluginFolderName, "NavisworksMcp.dll")));
 
 	internal static bool IsNavisworksRunning => Process.GetProcessesByName("Roamer").Length > 0;
 
 	internal static string Install(bool configureClaude)
 	{
-		var installed = new List<string>();
-		foreach (string root in PluginRoots())
+		var targets = Targets();
+		if (targets.Count == 0)
+		{
+			throw new InvalidOperationException("No se encontró Navisworks Manage ni Simulate 2024, 2025, 2026 o 2027 en este equipo.");
+		}
+
+		var message = new StringBuilder();
+		message.AppendLine("Plugin instalado para:");
+		foreach (var (year, product, root) in targets)
 		{
 			string target = Path.Combine(root, PluginFolderName);
 			if (Directory.Exists(target))
@@ -90,16 +122,9 @@ internal static class Program
 			}
 
 			Directory.CreateDirectory(target);
-			Extract(target);
+			Extract(year + "/", target);
 			Unblock(target);
-			installed.Add(target);
-		}
-
-		var message = new StringBuilder();
-		message.AppendLine("Plugin instalado en:");
-		foreach (string folder in installed)
-		{
-			message.AppendLine("  " + folder);
+			message.AppendLine($"  Navisworks {product} {year}");
 		}
 
 		if (configureClaude)
@@ -109,16 +134,16 @@ internal static class Program
 		}
 
 		message.AppendLine();
-		message.Append("Abre Navisworks 2027 y después reinicia Claude Desktop. Estado: Complementos → MCP Claude.");
+		message.Append("Abre Navisworks y después reinicia Claude Desktop. Estado: pestaña Complementos de herramientas → MCP Claude.");
 		return message.ToString();
 	}
 
 	internal static string Uninstall()
 	{
 		int removed = 0;
-		foreach (string root in PluginRoots())
+		foreach (var t in Targets())
 		{
-			string target = Path.Combine(root, PluginFolderName);
+			string target = Path.Combine(t.PluginRoot, PluginFolderName);
 			if (Directory.Exists(target))
 			{
 				Directory.Delete(target, recursive: true);
@@ -127,19 +152,20 @@ internal static class Program
 		}
 
 		string claude = ClaudeDesktopConfig.Unregister(ServerKey);
-		return (removed > 0 ? "El servidor MCP se desinstaló de Navisworks " + Year + "." : "No se encontró el plugin instalado.") +
+		return (removed > 0 ? "El servidor MCP se desinstaló de Navisworks." : "No se encontró el plugin instalado.") +
 			Environment.NewLine + claude;
 	}
 
-	private static void Extract(string target)
+	/// <summary>Extrae la carpeta del año (p. ej. "2024/") del paquete en la carpeta de destino.</summary>
+	private static void Extract(string prefix, string target)
 	{
 		using (Stream payload = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
 		using (var zip = new ZipArchive(payload, ZipArchiveMode.Read))
 		{
 			string root = Path.GetFullPath(target) + Path.DirectorySeparatorChar;
-			foreach (ZipArchiveEntry entry in zip.Entries)
+			foreach (ZipArchiveEntry entry in zip.Entries.Where(e => e.FullName.StartsWith(prefix, StringComparison.Ordinal)))
 			{
-				string destination = Path.GetFullPath(Path.Combine(target, entry.FullName));
+				string destination = Path.GetFullPath(Path.Combine(target, entry.FullName.Substring(prefix.Length)));
 				if (!destination.StartsWith(root, StringComparison.OrdinalIgnoreCase))
 				{
 					continue;
@@ -331,7 +357,7 @@ internal sealed class InstallerForm : Form
 
 	public InstallerForm()
 	{
-		Text = "EMASY · MCP para Navisworks 2027";
+		Text = "EMASY · MCP para Navisworks";
 		FormBorderStyle = FormBorderStyle.FixedDialog;
 		MaximizeBox = false;
 		MinimizeBox = false;
@@ -365,14 +391,14 @@ internal sealed class InstallerForm : Form
 		};
 		var subtitle = new Label
 		{
-			Text = "Conecta Claude con Navisworks Manage/Simulate 2027",
+			Text = "Conecta Claude con Navisworks Manage/Simulate 2024-2027",
 			Location = new Point(137, 58),
 			AutoSize = true,
 			ForeColor = Color.DimGray
 		};
 		var folder = new Label
 		{
-			Text = "Se instalará en:\n" + Program.TargetFolder,
+			Text = "Detectado: " + Program.Detected,
 			Location = new Point(137, 84),
 			Size = new Size(410, 44),
 			ForeColor = Color.DimGray

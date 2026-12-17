@@ -52,7 +52,7 @@ internal sealed class McpProtocol
 	private static readonly string[] SupportedVersions = { "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05" };
 
 	private const string Instructions =
-		"Servidor MCP dentro de Autodesk Navisworks 2027. Trabaja sobre el documento abierto.\n" +
+		"Servidor MCP dentro de Autodesk Navisworks. Trabaja sobre el documento abierto.\n" +
 		"- Los elementos se identifican con item_id del tipo \"0/3/1\" (índice de modelo y de hijos en el árbol de selección); " +
 		"son válidos mientras no cambien los modelos cargados.\n" +
 		"- Si no sabes los nombres de categorías/propiedades, usa list_property_names sobre algunos elementos antes de search_items. " +
@@ -171,7 +171,7 @@ internal sealed class McpProtocol
 			.Set("capabilities", new JObj().Set("tools", new JObj().Set("listChanged", false)))
 			.Set("serverInfo", new JObj()
 				.Set("name", "navisworks-mcp")
-				.Set("title", "Navisworks 2027")
+				.Set("title", "Navisworks")
 				.Set("version", typeof(McpProtocol).Assembly.GetName().Version.ToString(3)))
 			.Set("instructions", Instructions);
 	}
