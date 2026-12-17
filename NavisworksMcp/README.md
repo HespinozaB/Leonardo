@@ -117,7 +117,7 @@ Clash Detective solo existe en **Navisworks Manage**; en Simulate esas herramien
 ## Compilar
 
 ```bash
-./build-zip.sh   # dist/EMASY-NavisworksMcp-2027.zip y dist/EMASY-NavisworksMcp-Setup.exe
+./build-zip.sh   # compila 2024-2027: dist/EMASY-NavisworksMcp.zip y dist/EMASY-NavisworksMcp-Setup.exe
 ```
 
 Requiere el SDK de .NET (compila net48 también en Linux). Las referencias de la API de cada versión vienen del
