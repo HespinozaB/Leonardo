@@ -22,9 +22,10 @@ Claude Code ─────────────── HTTP (Streamable HTTP)
 
 ## Instalación
 
-1. Cierra Navisworks y ejecuta `EMASY-NavisworksMcp-Setup.exe` (no necesita administrador).
-   * Detecta las versiones instaladas (Manage y Simulate, 2024 a 2027) y copia a cada una su plugin en
-     `%AppData%\Autodesk Navisworks <Manage|Simulate> <año>\Plugins\NavisworksMcp\`.
+1. Cierra Navisworks y ejecuta `EMASY-NavisworksMcp-Setup.exe` (pide permisos de administrador).
+   * Detecta las versiones instaladas (Manage y Simulate, 2024 a 2027) y copia a cada una su plugin en la carpeta
+     de plugins del programa: `C:\Program Files\Autodesk\Navisworks <Manage|Simulate> <año>\Plugins\NavisworksMcp\`
+     (si el programa no está ahí, en `%AppData%\Autodesk Navisworks <Manage|Simulate> <año>\Plugins\`).
    * Con la casilla marcada, añade el servidor `navisworks` a `claude_desktop_config.json`
      (guarda una copia `.bak` y conserva el resto de la configuración).
 2. Abre Navisworks y un modelo. En la pestaña **Complementos de herramientas → MCP Claude** verás el estado del servidor.
@@ -44,7 +45,7 @@ claude mcp add --transport http navisworks http://127.0.0.1:2027/mcp
 {
   "mcpServers": {
     "navisworks": {
-      "command": "C:\\Users\\<usuario>\\AppData\\Roaming\\Autodesk Navisworks Manage 2024\\Plugins\\NavisworksMcp\\NavisworksMcp.Bridge.exe"
+      "command": "C:\\Program Files\\Autodesk\\Navisworks Manage 2027\\Plugins\\NavisworksMcp\\NavisworksMcp.Bridge.exe"
     }
   }
 }
@@ -101,6 +102,7 @@ Clash Detective solo existe en **Navisworks Manage**; en Simulate esas herramien
 
 ## Seguridad
 
+* El instalador necesita permisos de administrador para escribir en la carpeta del programa.
 * El servidor solo escucha en `127.0.0.1`: no es accesible desde otros equipos.
 * Rechaza peticiones con cabecera `Origin` que no sea local (protección contra *DNS rebinding* desde páginas web).
 * No hay herramientas que borren elementos del modelo. `save_file` no sobrescribe salvo `overwrite=true`.

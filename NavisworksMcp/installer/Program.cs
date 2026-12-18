@@ -33,19 +33,29 @@ internal static class Program
 
 	private static string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-	/// <summary>Navisworks instalados, del más nuevo al más antiguo: (año, producto, carpeta de plugins del usuario).</summary>
-	internal static List<(string Year, string Product, string PluginRoot)> Targets()
+	/// <summary>
+	/// Navisworks instalados, del más nuevo al más antiguo. El plugin va a la carpeta Plugins del programa
+	/// (Program Files\Autodesk\Navisworks Manage 2027\Plugins), que Navisworks siempre revisa; si el programa no
+	/// está en la ruta habitual, a la del usuario (%AppData%). UserRoot es la del usuario, para limpiar copias antiguas.
+	/// </summary>
+	internal static List<(string Year, string Product, string PluginRoot, string UserRoot)> Targets()
 	{
 		string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-		var found = new List<(string, string, string)>();
+		var found = new List<(string, string, string, string)>();
 		foreach (string year in Years)
 		{
 			foreach (string product in Products)
 			{
-				if (Directory.Exists(Path.Combine(programFiles, "Autodesk", $"Navisworks {product} {year}")) ||
-					Directory.Exists(Path.Combine(AppData, $"Autodesk Navisworks {product} {year}")))
+				string installDir = Path.Combine(programFiles, "Autodesk", $"Navisworks {product} {year}");
+				string userDir = Path.Combine(AppData, $"Autodesk Navisworks {product} {year}");
+				string userRoot = Path.Combine(userDir, "Plugins");
+				if (Directory.Exists(installDir))
 				{
-					found.Add((year, product, Path.Combine(AppData, $"Autodesk Navisworks {product} {year}", "Plugins")));
+					found.Add((year, product, Path.Combine(installDir, "Plugins"), userRoot));
+				}
+				else if (Directory.Exists(userDir))
+				{
+					found.Add((year, product, userRoot, userRoot));
 				}
 			}
 		}
@@ -113,8 +123,15 @@ internal static class Program
 
 		var message = new StringBuilder();
 		message.AppendLine("Plugin instalado para:");
-		foreach (var (year, product, root) in targets)
+		foreach (var (year, product, root, userRoot) in targets)
 		{
+			// Una copia antigua en la carpeta del usuario haría que Navisworks viera el plugin dos veces.
+			string old = Path.Combine(userRoot, PluginFolderName);
+			if (!string.Equals(root, userRoot, StringComparison.OrdinalIgnoreCase) && Directory.Exists(old))
+			{
+				Directory.Delete(old, recursive: true);
+			}
+
 			string target = Path.Combine(root, PluginFolderName);
 			if (Directory.Exists(target))
 			{
@@ -124,7 +141,7 @@ internal static class Program
 			Directory.CreateDirectory(target);
 			Extract(year + "/", target);
 			Unblock(target);
-			message.AppendLine($"  Navisworks {product} {year}");
+			message.AppendLine($"  Navisworks {product} {year}: {target}");
 		}
 
 		if (configureClaude)
@@ -143,11 +160,14 @@ internal static class Program
 		int removed = 0;
 		foreach (var t in Targets())
 		{
-			string target = Path.Combine(t.PluginRoot, PluginFolderName);
-			if (Directory.Exists(target))
+			foreach (string root in new[] { t.PluginRoot, t.UserRoot }.Distinct(StringComparer.OrdinalIgnoreCase))
 			{
-				Directory.Delete(target, recursive: true);
-				removed++;
+				string target = Path.Combine(root, PluginFolderName);
+				if (Directory.Exists(target))
+				{
+					Directory.Delete(target, recursive: true);
+					removed++;
+				}
 			}
 		}
 
@@ -431,7 +451,7 @@ internal sealed class InstallerForm : Form
 		CancelButton = close;
 		_status.Text = Program.IsInstalled
 			? "Ya hay una versión instalada. \"Actualizar\" la reemplaza por esta."
-			: "Pulsa \"Instalar\". No se necesitan permisos de administrador.";
+			: "Pulsa \"Instalar\".";
 	}
 
 	private void Run(Func<string> action)

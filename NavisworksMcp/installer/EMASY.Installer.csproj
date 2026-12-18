@@ -13,7 +13,7 @@
     <Company>EMASY</Company>
     <Description>Instalador del servidor MCP para Navisworks 2024-2027</Description>
     <ApplicationIcon>..\..\RevitDwgExploder\installer\emasy.ico</ApplicationIcon>
-    <ApplicationManifest>..\..\RevitDwgExploder\installer\app.manifest</ApplicationManifest>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
