@@ -16,14 +16,14 @@ using System.Windows.Forms;
 namespace EmasyInstaller;
 
 /// <summary>
-/// Instalador del servidor MCP para Navisworks 2024-2027: detecta las versiones instaladas (Manage y Simulate),
+/// Instalador del servidor MCP para Navisworks 2023-2027: detecta las versiones instaladas (Manage y Simulate),
 /// copia a cada una el plugin compilado para ella, quita la marca de "descargado de Internet" y, opcionalmente,
 /// registra el servidor en Claude Desktop.
 /// </summary>
 internal static class Program
 {
 	/// <summary>Versiones incluidas en el instalador (una carpeta por año dentro de payload.zip).</summary>
-	private static readonly string[] Years = { "2027", "2026", "2025", "2024" };
+	private static readonly string[] Years = { "2027", "2026", "2025", "2024", "2023" };
 
 	private static readonly string[] Products = { "Manage", "Simulate" };
 
@@ -68,7 +68,7 @@ internal static class Program
 		get
 		{
 			var t = Targets();
-			return t.Count == 0 ? "No se encontró Navisworks 2024-2027." : string.Join(", ", t.Select(x => $"Navisworks {x.Product} {x.Year}"));
+			return t.Count == 0 ? "No se encontró Navisworks 2023-2027." : string.Join(", ", t.Select(x => $"Navisworks {x.Product} {x.Year}"));
 		}
 	}
 
@@ -118,7 +118,7 @@ internal static class Program
 		var targets = Targets();
 		if (targets.Count == 0)
 		{
-			throw new InvalidOperationException("No se encontró Navisworks Manage ni Simulate 2024, 2025, 2026 o 2027 en este equipo.");
+			throw new InvalidOperationException("No se encontró Navisworks Manage ni Simulate 2023, 2024, 2025, 2026 o 2027 en este equipo.");
 		}
 
 		var message = new StringBuilder();
@@ -411,7 +411,7 @@ internal sealed class InstallerForm : Form
 		};
 		var subtitle = new Label
 		{
-			Text = "Conecta Claude con Navisworks Manage/Simulate 2024-2027",
+			Text = "Conecta Claude con Navisworks Manage/Simulate 2023-2027",
 			Location = new Point(137, 58),
 			AutoSize = true,
 			ForeColor = Color.DimGray

@@ -46,7 +46,11 @@ internal static class ViewTools
 		Items items = Items.ForModel();
 		int width = a.Int("width", 1024, 64, 4096);
 		int height = a.Int("height", 768, 64, 4096);
+#if NW2023
+		using (System.Drawing.Bitmap bitmap = items.Doc.ActiveView.GenerateImage(ImageGenerationStyle.ScenePlusOverlay, width, height))
+#else
 		using (System.Drawing.Bitmap bitmap = items.Doc.ActiveView.GenerateImage(ImageGenerationStyle.ScenePlusOverlay, width, height, true))
+#endif
 		{
 			if (bitmap == null)
 			{

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Compila el plugin para cada versión de Navisworks y el puente stdio, y los empaqueta:
-#   dist/EMASY-NavisworksMcp.zip        una carpeta por año (2024/ ... 2027/) con el contenido de Plugins\NavisworksMcp\
+#   dist/EMASY-NavisworksMcp.zip        una carpeta por año (2023/ ... 2027/) con el contenido de Plugins\NavisworksMcp\
 #   dist/EMASY-NavisworksMcp-Setup.exe  instalador único: detecta las versiones instaladas e instala la que toca
 set -euo pipefail
 cd "$(dirname "$0")"
-YEARS="2024 2025 2026 2027"
+YEARS="2023 2024 2025 2026 2027"
 rm -rf dist bin obj bridge/bin installer/bin installer/obj
 dotnet build bridge/NavisworksMcp.Bridge.csproj -c Release
 for y in $YEARS; do

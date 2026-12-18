@@ -1,7 +1,7 @@
-# EMASY · MCP para Navisworks 2024-2027
+# EMASY · MCP para Navisworks 2023-2027
 
 Servidor **MCP (Model Context Protocol)** que conecta Claude (Claude Desktop, Claude Code u otro cliente MCP) con
-**Autodesk Navisworks Manage / Simulate 2024, 2025, 2026 y 2027**. Claude puede consultar el modelo abierto, buscar elementos, leer
+**Autodesk Navisworks Manage / Simulate 2023, 2024, 2025, 2026 y 2027**. Claude puede consultar el modelo abierto, buscar elementos, leer
 propiedades, hacer mediciones, colorear/ocultar/aislar, moverse por la vista, capturar imágenes y trabajar con
 Clash Detective.
 
@@ -17,13 +17,13 @@ Claude Code ─────────────── HTTP (Streamable HTTP)
   no necesita permisos de administrador) y ejecuta cada herramienta en el hilo principal de Navisworks, que es
   el único desde el que se puede usar su API.
 * **NavisworksMcp.Bridge.exe**: puente stdio ⇄ HTTP para Claude Desktop, que lanza servidores locales como procesos.
-* Sin dependencias externas: todo es .NET Framework 4.8, igual que Navisworks 2024-2027. El plugin se compila
+* Sin dependencias externas: todo es .NET Framework 4.8, igual que Navisworks 2023-2027. El plugin se compila
   aparte para cada versión (cada una usa su propia API).
 
 ## Instalación
 
 1. Cierra Navisworks y ejecuta `EMASY-NavisworksMcp-Setup.exe` (pide permisos de administrador).
-   * Detecta las versiones instaladas (Manage y Simulate, 2024 a 2027) y copia a cada una su plugin en la carpeta
+   * Detecta las versiones instaladas (Manage y Simulate, 2023 a 2027) y copia a cada una su plugin en la carpeta
      de plugins del programa: `C:\Program Files\Autodesk\Navisworks <Manage|Simulate> <año>\Plugins\NavisworksMcp\`
      (si el programa no está ahí, en `%AppData%\Autodesk Navisworks <Manage|Simulate> <año>\Plugins\`).
    * Con la casilla marcada, añade el servidor `navisworks` a `claude_desktop_config.json`
@@ -111,7 +111,7 @@ Clash Detective solo existe en **Navisworks Manage**; en Simulate esas herramien
 
 * **Claude dice que no puede conectar con Navisworks**: abre Navisworks antes; mira **Complementos de herramientas → MCP Claude**.
 * **No aparece la pestaña Complementos de herramientas**: comprueba la versión en el título de Navisworks y vuelve a
-  ejecutar el instalador; solo instala en las versiones 2024-2027 que encuentra.
+  ejecutar el instalador; solo instala en las versiones 2023-2027 que encuentra.
 * **"No se pudo abrir el puerto"**: otro Navisworks ya lo usa, o cambia `NAVISWORKS_MCP_PORT`.
 * **Registro**: `%LocalAppData%\NavisworksMcp\navisworks-mcp.log` (botón *Ver registro*).
 * **Comprobar el servidor**: abre `http://127.0.0.1:2027/health` en el navegador.
@@ -119,8 +119,8 @@ Clash Detective solo existe en **Navisworks Manage**; en Simulate esas herramien
 ## Compilar
 
 ```bash
-./build-zip.sh   # compila 2024-2027: dist/EMASY-NavisworksMcp.zip y dist/EMASY-NavisworksMcp-Setup.exe
+./build-zip.sh   # compila 2023-2027: dist/EMASY-NavisworksMcp.zip y dist/EMASY-NavisworksMcp-Setup.exe
 ```
 
 Requiere el SDK de .NET (compila net48 también en Linux). Las referencias de la API de cada versión vienen del
-paquete NuGet `Speckle.Navisworks.API` <año>.0.0 (`dotnet build -p:NavisworksYear=2024`) (solo para compilar; no se copian a la salida).
+paquete NuGet `Speckle.Navisworks.API` <año>.0.0 (`dotnet build -p:NavisworksYear=2024`; para 2023, `Chuongmep.Navis.Api.*` 2023.0.0, la versión base) (solo para compilar; no se copian a la salida).

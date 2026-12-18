@@ -26,7 +26,18 @@
 
   <ItemGroup>
     <!-- Ensamblados de referencia de Navisworks 2027 (no se copian a la salida). -->
-    <PackageReference Include="Speckle.Navisworks.API" Version="$(NavisworksYear).0.0" PrivateAssets="all" ExcludeAssets="runtime" />
+    <!-- 2023: se compila contra la versión base (20.0.1382.63); el paquete de Speckle trae la de una actualización. -->
+    <PackageDownload Condition="'$(NavisworksYear)' == '2023'" Include="Chuongmep.Navis.Api.Autodesk.Navisworks.Api" Version="[2023.0.0]" />
+    <PackageDownload Condition="'$(NavisworksYear)' == '2023'" Include="Chuongmep.Navis.Api.Autodesk.Navisworks.Clash" Version="[2023.0.0]" />
+    <Reference Condition="'$(NavisworksYear)' == '2023'" Include="Autodesk.Navisworks.Api">
+      <HintPath>$(NuGetPackageRoot)chuongmep.navis.api.autodesk.navisworks.api\2023.0.0\ref\Autodesk.Navisworks.Api.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Condition="'$(NavisworksYear)' == '2023'" Include="Autodesk.Navisworks.Clash">
+      <HintPath>$(NuGetPackageRoot)chuongmep.navis.api.autodesk.navisworks.clash\2023.0.0\ref\Autodesk.Navisworks.Clash.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <PackageReference Condition="'$(NavisworksYear)' != '2023'" Include="Speckle.Navisworks.API" Version="$(NavisworksYear).0.0" PrivateAssets="all" ExcludeAssets="runtime" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
