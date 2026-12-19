@@ -1,0 +1,17 @@
+EMASY · Membrete As-Built (Revit 2024)
+
+OPCION A - Instalador (recomendado)
+1. Cierra Revit.
+2. Ejecuta EMASY-AsBuilt-2024-Setup.exe y pulsa "Instalar".
+   (Si Windows SmartScreen avisa: "Mas informacion" -> "Ejecutar de todas formas").
+3. Abre Revit 2024: pestaña EMASY -> As-Built -> Membrete As-Built.
+
+OPCION B - Manual
+1. Cierra Revit.
+2. Copia el archivo EMASY-AsBuilt.addin y la carpeta EMASY-AsBuilt-2024
+   (estan dentro de la carpeta "manual") a:
+   %AppData%\Autodesk\Revit\Addins\2024
+3. Clic derecho en RevitAsBuilt.dll -> Propiedades -> marcar "Desbloquear" -> Aceptar.
+4. Abre Revit 2024.
+
+Consejo: usa primero "Vista previa (calca)" en un plano antes de aplicar a todos.
