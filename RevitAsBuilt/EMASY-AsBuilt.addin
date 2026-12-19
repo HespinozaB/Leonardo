@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>EMASY As-Built</Name>
+    <Assembly>EMASY-AsBuilt-2024\RevitAsBuilt.dll</Assembly>
+    <AddInId>3B9E6C1A-5F2D-4A87-B0C4-8D1E7F26A913</AddInId>
+    <FullClassName>RevitAsBuilt.App</FullClassName>
+    <VendorId>EMASY</VendorId>
+    <VendorDescription>EMASY - Membrete As-Built</VendorDescription>
+  </AddIn>
+</RevitAddIns>
