@@ -6,6 +6,12 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
+## Novedades 1.1
+* **Texto libre**: en la vista previa el texto AS-BUILT se **arrastra con el ratón** al lugar que quieras; al soltarlo se regenera la vista previa y la posición queda en X/Y (mm desde la esquina inferior izquierda del membrete), igual para todas las hojas.
+* **Valor actual elegible**: Rev N°, Fecha y Descripción se eligen de una lista con los valores del modelo (revisiones y parámetros) y arrancan con la revisión vigente de la hoja.
+* Ventana más ordenada y con menos texto (las explicaciones están en los globos de ayuda).
+* Opción para **quitar las demás revisiones de las hojas** (tabla de control de cambios).
+
 ### 1. Hojas
 Marca los planos que pasan a As-Built (buscar, todas, ninguna, solo la activa). Al seleccionar uno se usa para la vista previa.
 

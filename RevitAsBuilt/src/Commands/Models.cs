@@ -16,6 +16,7 @@ internal enum ParamScope
 /// <summary>Esquina del membrete (cajetín) desde la que se mide la posición del texto AS-BUILT.</summary>
 internal enum TextAnchor
 {
+	Libre,
 	SuperiorDerecha,
 	SuperiorIzquierda,
 	InferiorDerecha,
@@ -37,6 +38,9 @@ internal sealed class SheetInfo
 	public string Number;
 	public string Name;
 	public string TitleBlock;
+	public string RevNumber;
+	public string RevDate;
+	public string RevDescription;
 
 	public override string ToString() => Number + " - " + Name;
 }
@@ -86,7 +90,11 @@ internal sealed class ModelInfo
 	public List<ParamInfo> YesNoParams = new List<ParamInfo>();
 	public List<NamedId> TitleBlockSubcategories = new List<NamedId>();
 	public List<NamedId> Arrowheads = new List<NamedId>();
-	public List<string> RevisionSummary = new List<string>();
+
+	/// <summary>Valores que ya existen en el modelo, para elegir el "valor actual" de cada campo.</summary>
+	public SortedSet<string> RevNumbers = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
+	public SortedSet<string> RevDates = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
+	public SortedSet<string> RevDescriptions = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
 
 	/// <summary>Valores del tipo de texto AS-BUILT si ya existe en el modelo (si no, los de la imagen de referencia).</summary>
 	public TextStyleSettings ExistingStyle;
@@ -150,9 +158,12 @@ internal sealed class AsBuiltSettings
 	public bool PlaceText = true;
 	public string Text = "AS-BUILT";
 	public TextStyleSettings Style = new TextStyleSettings();
-	public TextAnchor Anchor = TextAnchor.SuperiorDerecha;
-	public double MarginXMm = 15;
-	public double MarginYMm = 15;
+	public TextAnchor Anchor = TextAnchor.Libre;
+
+	/// <summary>Libre: esquina superior izquierda del texto medida desde la esquina inferior izquierda del membrete.
+	/// Esquinas: margen hacia dentro.</summary>
+	public double XMm = 15;
+	public double YMm = 15;
 	public bool ReplaceExistingText = true;
 
 	// Ocultar
@@ -160,6 +171,7 @@ internal sealed class AsBuiltSettings
 	public List<ElementId> HideSubcategories = new List<ElementId>();
 	public bool HideCloudsByRevision = true;
 	public bool HideCloudsInViews = true;
+	public bool RemoveOtherRevisions;
 
 	public IEnumerable<Replacement> Replacements()
 	{
@@ -192,6 +204,9 @@ internal sealed class PreviewResult
 
 	/// <summary>Extensión de la hoja en pies (coordenadas de papel) que cubre la imagen.</summary>
 	public double MinX, MinY, MaxX, MaxY;
+
+	/// <summary>Esquina inferior izquierda del membrete (pies): origen de la posición libre.</summary>
+	public double TbMinX, TbMinY;
 
 	/// <summary>Punto de inserción del texto (pies) y alineación usada.</summary>
 	public double AnchorX, AnchorY;

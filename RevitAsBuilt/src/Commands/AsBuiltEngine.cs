@@ -34,7 +34,12 @@ internal static class AsBuiltEngine
 			List<ViewSheet> sheets = s.SheetIds.Select(id => doc.GetElement(id)).OfType<ViewSheet>().ToList();
 
 			// La revisión se procesa antes de los parámetros: se busca por el número que la hoja muestra ahora (R01).
-			ApplyRevisions(doc, s, sheets, report);
+			HashSet<ElementId> asBuiltRevisions = ApplyRevisions(doc, s, sheets, report);
+			if (s.RemoveOtherRevisions)
+			{
+				RemoveOtherRevisions(doc, sheets, asBuiltRevisions, report);
+			}
+
 			ApplyParameters(doc, s, sheets, report);
 			ApplyYesNo(doc, s, sheets, report);
 			ApplySubcategories(doc, s, sheets, report);
@@ -176,11 +181,12 @@ internal static class AsBuiltEngine
 
 	// ───────────────────────────── Revisiones (tabla Rev N° / Fecha / Descripción) ─────────────────────────────
 
-	private static void ApplyRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
+	/// <summary>Devuelve las revisiones As-Built (creada o modificadas).</summary>
+	private static HashSet<ElementId> ApplyRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
 	{
 		if (s.RevisionMode == RevisionMode.NoTocar)
 		{
-			return;
+			return new HashSet<ElementId>();
 		}
 
 		string newNumber = s.RevNumber?.NewValue?.Trim();
@@ -199,7 +205,7 @@ internal static class AsBuiltEngine
 			}
 
 			report.Add($"Revisión nueva creada ({newNumber}, {newDate}, {newDescription}) y agregada a {sheets.Count} hoja(s).");
-			return;
+			return new HashSet<ElementId> { rev.Id };
 		}
 
 		// Modificar la(s) revisión(es) de las hojas cuyo número, fecha o descripción coincide con el "valor actual".
@@ -233,6 +239,32 @@ internal static class AsBuiltEngine
 		report.Add(matched.Count == 0
 			? "Revisiones: ninguna coincide con los valores actuales (no se modificó ninguna)."
 			: $"Revisiones modificadas: {matched.Count} (número, fecha y descripción de la tabla de revisiones).");
+		return matched;
+	}
+
+	/// <summary>
+	/// Quita de las hojas las revisiones agregadas a mano (las que llenan la tabla de control de cambios), menos la As-Built.
+	/// Las que vienen de nubes dibujadas en las vistas de la hoja no se pueden quitar sin borrar las nubes: se informan.
+	/// </summary>
+	private static void RemoveOtherRevisions(Document doc, List<ViewSheet> sheets, HashSet<ElementId> keep, List<string> report)
+	{
+		int removed = 0;
+		int fromClouds = 0;
+		foreach (ViewSheet sheet in sheets)
+		{
+			ICollection<ElementId> additional = sheet.GetAdditionalRevisionIds();
+			var kept = additional.Where(keep.Contains).ToList();
+			if (kept.Count != additional.Count)
+			{
+				removed += additional.Count - kept.Count;
+				sheet.SetAdditionalRevisionIds(kept);
+			}
+
+			fromClouds += sheet.GetAllRevisionIds().Count(id => !keep.Contains(id));
+		}
+
+		report.Add($"Revisiones quitadas de las hojas (tabla de control de cambios): {removed}." +
+			(fromClouds > 0 ? $" Quedan {fromClouds} porque tienen nubes en las vistas de la hoja." : string.Empty));
 	}
 
 	private static bool IsActive(Replacement r) => r != null && !string.IsNullOrWhiteSpace(r.OldValue);
@@ -565,10 +597,15 @@ internal static class AsBuiltEngine
 		out HorizontalTextAlignment h, out VerticalTextAlignment v)
 	{
 		GetExtents(doc, sheet, out double minX, out double minY, out double maxX, out double maxY);
-		double mx = s.MarginXMm * MmToFeet;
-		double my = s.MarginYMm * MmToFeet;
+		double mx = s.XMm * MmToFeet;
+		double my = s.YMm * MmToFeet;
 		switch (s.Anchor)
 		{
+			case TextAnchor.Libre:
+				point = new XYZ(minX + mx, minY + my, 0);
+				h = HorizontalTextAlignment.Left;
+				v = VerticalTextAlignment.Top;
+				break;
 			case TextAnchor.SuperiorIzquierda:
 				point = new XYZ(minX + mx, maxY - my, 0);
 				h = HorizontalTextAlignment.Left;
@@ -598,7 +635,7 @@ internal static class AsBuiltEngine
 	}
 
 	/// <summary>Extensión del membrete en la hoja (si no hay membrete, la de la hoja).</summary>
-	private static void GetExtents(Document doc, ViewSheet sheet, out double minX, out double minY, out double maxX, out double maxY)
+	public static void GetExtents(Document doc, ViewSheet sheet, out double minX, out double minY, out double maxX, out double maxY)
 	{
 		BoundingBoxXYZ box = ModelReader.GetTitleBlock(doc, sheet)?.get_BoundingBox(sheet);
 		if (box != null)
@@ -633,6 +670,7 @@ internal static class AsBuiltEngine
 		}
 
 		GetAnchor(doc, sheet, settings, out XYZ anchor, out _, out _);
+		GetExtents(doc, sheet, out result.TbMinX, out result.TbMinY, out _, out _);
 		result.AnchorX = anchor.X;
 		result.AnchorY = anchor.Y;
 

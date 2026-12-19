@@ -4,58 +4,62 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Autodesk.Revit.DB;
 using RevitAsBuilt.Commands;
+using Button = System.Windows.Forms.Button;
+using CheckBox = System.Windows.Forms.CheckBox;
 using Color = System.Drawing.Color;
+using ComboBox = System.Windows.Forms.ComboBox;
+using Control = System.Windows.Forms.Control;
 using Font = System.Drawing.Font;
 using Form = System.Windows.Forms.Form;
+using Label = System.Windows.Forms.Label;
 using Panel = System.Windows.Forms.Panel;
-using Rectangle = System.Drawing.Rectangle;
+using Point = System.Drawing.Point;
 using TextBox = System.Windows.Forms.TextBox;
 using View = System.Windows.Forms.View;
-using ComboBox = System.Windows.Forms.ComboBox;
-using CheckBox = System.Windows.Forms.CheckBox;
-using Control = System.Windows.Forms.Control;
-using Label = System.Windows.Forms.Label;
-using Button = System.Windows.Forms.Button;
-using Point = System.Drawing.Point;
 
 namespace RevitAsBuilt.UI;
 
 /// <summary>
-/// Ventana principal: a la izquierda las pestañas (Hojas, Membrete, Texto AS-BUILT, Ocultar) y a la derecha la
-/// vista previa (calca) de la hoja con los cambios.
+/// Ventana principal: a la izquierda las pestañas (Hojas, Membrete, Texto, Ocultar) y a la derecha la vista previa
+/// (calca), donde el texto AS-BUILT se arrastra con el ratón.
 /// </summary>
 internal sealed class AsBuiltForm : Form
 {
+	private const double MmPerFoot = 304.8;
+
 	private static readonly string[] AnchorNames =
 	{
-		"Esquina superior derecha", "Esquina superior izquierda", "Esquina inferior derecha", "Esquina inferior izquierda", "Centro"
+		"Libre (arrastrar en la vista previa)", "Esquina superior derecha", "Esquina superior izquierda",
+		"Esquina inferior derecha", "Esquina inferior izquierda", "Centro"
 	};
 
-	private static readonly string[] RevisionModes =
-	{
-		"Modificar la revisión que coincide (R01 → AB)",
-		"Agregar una revisión nueva con los valores nuevos",
-		"No modificar las revisiones de Revit"
-	};
+	private static readonly string[] RevisionModes = { "Modificar la revisión actual", "Agregar revisión nueva", "No tocar" };
+
+	private static readonly Regex DateLike = new Regex(@"^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$");
 
 	private readonly ModelInfo _info;
 	private readonly Func<AsBuiltSettings, ElementId, PreviewResult> _preview;
 	private readonly Dictionary<ElementId, bool> _sheetChecked = new Dictionary<ElementId, bool>();
+	private readonly ToolTip _tips = new ToolTip { AutoPopDelay = 15000 };
 
 	// Hojas
 	private readonly TextBox _sheetSearch = new TextBox();
 	private readonly ListView _sheets = new ListView();
 	private bool _fillingSheets;
 
-	// Membrete
-	private readonly DataGridView _replace = new DataGridView();
-	private readonly CheckBox _replaceInParams = new CheckBox();
+	// Membrete: cambio de revisión (campo, valor actual elegible, valor nuevo)
+	private readonly CheckBox[] _fieldOn = new CheckBox[3];
+	private readonly ComboBox[] _fieldOld = new ComboBox[3];
+	private readonly TextBox[] _fieldNew = new TextBox[3];
 	private readonly ComboBox _revMode = new ComboBox();
 	private readonly CheckBox _revIssued = new CheckBox();
+	private readonly CheckBox _replaceInParams = new CheckBox();
 	private readonly TextBox _paramSearch = new TextBox();
+	private readonly CheckBox _onlyMatches = new CheckBox();
 	private readonly DataGridView _params = new DataGridView();
 
 	// Texto
@@ -70,23 +74,27 @@ internal sealed class AsBuiltForm : Form
 	private readonly CheckBox _border = new CheckBox();
 	private readonly NumericUpDown _leaderOffset = Number(0, 20, 4, 0.05m);
 	private readonly ComboBox _arrow = new ComboBox();
-	private readonly NumericUpDown _tab = Number(0, 100, 4, 6);
+	private readonly NumericUpDown _tab = Number(0, 100, 2, 6);
 	private readonly CheckBox _bold = new CheckBox();
 	private readonly CheckBox _italic = new CheckBox();
 	private readonly CheckBox _underline = new CheckBox();
-	private readonly NumericUpDown _widthFactor = Number(0.1m, 5m, 6, 0.9m);
+	private readonly NumericUpDown _widthFactor = Number(0.1m, 5m, 3, 0.9m);
 	private readonly ComboBox _anchor = new ComboBox();
-	private readonly NumericUpDown _marginX = Number(-2000, 2000, 1, 15);
-	private readonly NumericUpDown _marginY = Number(-2000, 2000, 1, 15);
+	private readonly NumericUpDown _x = Number(-5000, 5000, 1, 15);
+	private readonly NumericUpDown _y = Number(-5000, 5000, 1, 15);
+	private readonly Label _xLabel = new Label();
+	private readonly Label _yLabel = new Label();
 	private readonly CheckBox _replaceText = new CheckBox();
 	private readonly Panel _sample = new Panel();
 	private Color _textColor;
+	private bool _freePositionKnown;
 
 	// Ocultar
 	private readonly CheckedListBox _yesNo = new CheckedListBox();
 	private readonly CheckedListBox _subcats = new CheckedListBox();
 	private readonly CheckBox _hideCloudsRev = new CheckBox();
 	private readonly CheckBox _hideCloudsViews = new CheckBox();
+	private readonly CheckBox _removeRevisions = new CheckBox();
 	private readonly List<CheckState> _yesNoInitial = new List<CheckState>();
 
 	// Vista previa
@@ -111,7 +119,8 @@ internal sealed class AsBuiltForm : Form
 		LoadStyle(info.ExistingStyle ?? new TextStyleSettings());
 		FillSheets();
 		FillParams();
-		UpdateMatches();
+		LoadCurrentRevision(ActiveOrFirst());
+		UpdateAnchorLabels();
 		UpdateApply();
 	}
 
@@ -123,14 +132,13 @@ internal sealed class AsBuiltForm : Form
 	{
 		Text = "EMASY · Membrete As-Built  —  " + _info.DocumentTitle;
 		StartPosition = FormStartPosition.CenterScreen;
-		Size = new Size(1400, 820);
-		MinimumSize = new Size(1000, 640);
+		Size = new Size(1400, 840);
+		MinimumSize = new Size(1050, 660);
 		Font = new Font("Segoe UI", 9f);
 		ShowInTaskbar = false;
-		KeyPreview = true;
 
 		var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1 };
-		var tabs = new TabControl { Dock = DockStyle.Fill };
+		var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(12, 4) };
 		tabs.TabPages.Add(BuildSheetsTab());
 		tabs.TabPages.Add(BuildTitleBlockTab());
 		tabs.TabPages.Add(BuildTextTab());
@@ -138,16 +146,11 @@ internal sealed class AsBuiltForm : Form
 		split.Panel1.Controls.Add(tabs);
 		split.Panel2.Controls.Add(BuildPreviewPanel());
 
-		var bottom = new FlowLayoutPanel
-		{
-			Dock = DockStyle.Bottom,
-			Height = 44,
-			FlowDirection = FlowDirection.RightToLeft,
-			Padding = new Padding(8, 6, 8, 0)
-		};
+		var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8, 7, 8, 0) };
 		var cancel = new Button { Text = "Cancelar", DialogResult = DialogResult.Cancel, Size = new Size(100, 30) };
-		_apply.Size = new Size(200, 30);
+		_apply.Size = new Size(190, 30);
 		_apply.Font = new Font(Font, FontStyle.Bold);
+		_apply.BackColor = Color.FromArgb(220, 235, 255);
 		_apply.Click += (s, e) => OnApply();
 		_status.AutoSize = true;
 		_status.Margin = new Padding(0, 8, 20, 0);
@@ -157,14 +160,14 @@ internal sealed class AsBuiltForm : Form
 		Controls.Add(split);
 		Controls.Add(bottom);
 		CancelButton = cancel;
-		Shown += (s, e) => split.SplitterDistance = Math.Min(640, Math.Max(200, split.Width - 300));
+		Shown += (s, e) => split.SplitterDistance = Math.Min(600, Math.Max(200, split.Width - 300));
 	}
 
 	private TabPage BuildSheetsTab()
 	{
-		var page = new TabPage("1. Hojas") { Padding = new Padding(8) };
-		var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false };
-		top.Controls.Add(new Label { Text = "Buscar:", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
+		var page = new TabPage("Hojas") { Padding = new Padding(8) };
+		var top = Row();
+		top.Controls.Add(Caption("Buscar"));
 		_sheetSearch.Width = 200;
 		_sheetSearch.TextChanged += (s, e) => FillSheets();
 		top.Controls.Add(_sheetSearch);
@@ -179,8 +182,9 @@ internal sealed class AsBuiltForm : Form
 		_sheets.GridLines = true;
 		_sheets.HideSelection = false;
 		_sheets.Columns.Add("Número", 90);
-		_sheets.Columns.Add("Nombre", 280);
-		_sheets.Columns.Add("Membrete", 220);
+		_sheets.Columns.Add("Nombre", 250);
+		_sheets.Columns.Add("Rev. actual", 80);
+		_sheets.Columns.Add("Membrete", 200);
 		_sheets.ItemChecked += (s, e) =>
 		{
 			if (!_fillingSheets && e.Item.Tag is SheetInfo info)
@@ -196,178 +200,228 @@ internal sealed class AsBuiltForm : Form
 				_previewSheet.SelectedItem = info;
 			}
 		};
+		_tips.SetToolTip(_sheets, "Marca los planos que pasan a As-Built. Selecciona uno para verlo en la vista previa.");
 
-		var hint = new Label
-		{
-			Dock = DockStyle.Bottom,
-			Height = 36,
-			ForeColor = Color.DimGray,
-			Text = "Marca los planos que pasan a As-Built. Al seleccionar uno se usa para la vista previa (derecha)."
-		};
 		page.Controls.Add(_sheets);
-		page.Controls.Add(hint);
 		page.Controls.Add(top);
 		return page;
 	}
 
 	private TabPage BuildTitleBlockTab()
 	{
-		var page = new TabPage("2. Membrete") { Padding = new Padding(8) };
+		var page = new TabPage("Membrete") { Padding = new Padding(8) };
 
-		var replaceBox = new GroupBox { Text = "Reemplazar valores del membrete (como en la imagen: R01 → AB)", Dock = DockStyle.Top, Height = 250 };
-		_replace.Dock = DockStyle.Top;
-		_replace.Height = 112;
-		StyleGrid(_replace);
-		_replace.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "✓", Width = 30 });
-		_replace.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Campo", Width = 110, ReadOnly = true });
-		_replace.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Valor actual (buscar)", Width = 200 });
-		_replace.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Valor nuevo", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
-		_replace.Rows.Add(true, "Rev N°", "R01", "AB");
-		_replace.Rows.Add(true, "Fecha", "22/06/2026", "09/02/2027");
-		_replace.Rows.Add(true, "Descripción", "EMITIDO PARA APROBACIÓN", "As Built");
-		_replace.CellValueChanged += (s, e) => UpdateMatches();
-		_replace.CurrentCellDirtyStateChanged += (s, e) => CommitCheckbox(_replace);
+		// ── Cambio de revisión: Campo | Valor actual (elegible) | → | Valor nuevo
+		var change = new GroupBox { Text = "Cambio de revisión", Dock = DockStyle.Top, Height = 190, Padding = new Padding(8, 4, 8, 4) };
+		var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 5 };
+		table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+		table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+		table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 26));
+		table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+		table.Controls.Add(Header(""), 0, 0);
+		table.Controls.Add(Header("Valor actual"), 1, 0);
+		table.Controls.Add(Header(""), 2, 0);
+		table.Controls.Add(Header("Valor nuevo"), 3, 0);
 
-		var options = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Padding = new Padding(0, 6, 0, 0) };
-		options.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
-		options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-		_replaceInParams.Text = "Reemplazar en los parámetros de la hoja y del membrete que tengan ese valor (resaltados abajo)";
-		_replaceInParams.Checked = true;
-		_replaceInParams.AutoSize = true;
-		_replaceInParams.CheckedChanged += (s, e) => UpdateMatches();
-		options.Controls.Add(_replaceInParams, 0, 0);
-		options.SetColumnSpan(_replaceInParams, 2);
-		options.Controls.Add(new Label { Text = "Revisiones de Revit:", AutoSize = true, Margin = new Padding(3, 7, 3, 0) }, 0, 1);
+		string[] fields = { "Rev N°", "Fecha", "Descripción" };
+		string[] news = { "AB", "09/02/2027", "As Built" };
+		for (int i = 0; i < 3; i++)
+		{
+			_fieldOn[i] = new CheckBox { Text = fields[i], Checked = true, AutoSize = true, Margin = new Padding(3, 6, 3, 0) };
+			_fieldOld[i] = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, Dock = DockStyle.Fill, MaxDropDownItems = 20 };
+			_fieldNew[i] = new TextBox { Text = news[i], Dock = DockStyle.Fill };
+			_fieldOld[i].Items.AddRange(Candidates(i).Cast<object>().ToArray());
+			int index = i;
+			_fieldOn[i].CheckedChanged += (s, e) =>
+			{
+				_fieldOld[index].Enabled = _fieldNew[index].Enabled = _fieldOn[index].Checked;
+				UpdateMatches();
+			};
+			_fieldOld[i].TextChanged += (s, e) => UpdateMatches();
+			_fieldNew[i].TextChanged += (s, e) => UpdateMatches();
+			table.Controls.Add(_fieldOn[i], 0, i + 1);
+			table.Controls.Add(_fieldOld[i], 1, i + 1);
+			table.Controls.Add(new Label { Text = "→", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(4, 6, 0, 0) }, 2, i + 1);
+			table.Controls.Add(_fieldNew[i], 3, i + 1);
+		}
+
+		_tips.SetToolTip(_fieldOld[0], "Elige el valor que hoy muestra el membrete (la lista sale del modelo) o escríbelo.");
+		var dateTools = Row();
+		dateTools.Dock = DockStyle.None;
+		dateTools.AutoSize = true;
+		dateTools.Controls.Add(SmallButton("Hoy", (s, e) => _fieldNew[1].Text = DateTime.Today.ToString("dd/MM/yyyy")));
+		dateTools.Controls.Add(SmallButton("Rev. actual de la hoja", (s, e) => LoadCurrentRevision(_previewSheet.SelectedItem as SheetInfo)));
+		table.Controls.Add(dateTools, 1, 4);
+		table.SetColumnSpan(dateTools, 3);
+		change.Controls.Add(table);
+
+		// ── Opciones de aplicación en una sola fila
+		var options = new GroupBox { Text = "Aplicar el cambio en", Dock = DockStyle.Top, Height = 84, Padding = new Padding(8, 4, 8, 4) };
+		var optRows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2 };
+		optRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+		optRows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+		optRows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+		optRows.Controls.Add(Caption("Revisión Revit"), 0, 0);
 		_revMode.DropDownStyle = ComboBoxStyle.DropDownList;
 		_revMode.Items.AddRange(RevisionModes);
 		_revMode.SelectedIndex = 0;
-		_revMode.Width = 400;
-		options.Controls.Add(_revMode, 1, 1);
-		_revIssued.Text = "Marcar la revisión As-Built como emitida";
+		_revMode.Width = 230;
+		_tips.SetToolTip(_revMode, "La tabla Rev N° / Fecha / Descripción sale de las revisiones del proyecto.\n" +
+			"Modificar: cambia la revisión que hoy tiene el valor actual. El número AB se logra con una secuencia \"EMASY As-Built AB\".");
+		optRows.Controls.Add(_revMode, 1, 0);
+		_revIssued.Text = "Emitida";
 		_revIssued.AutoSize = true;
-		options.Controls.Add(_revIssued, 1, 2);
-		var revs = new Label
-		{
-			AutoSize = true,
-			ForeColor = Color.DimGray,
-			MaximumSize = new Size(560, 0),
-			Text = "La tabla Rev N° / Fecha / Descripción suele salir de las revisiones del proyecto: el número AB se logra con una " +
-				"secuencia alfanumérica \"EMASY As-Built AB\". Revisiones del modelo: " +
-				(_info.RevisionSummary.Count == 0 ? "ninguna." : string.Join("  |  ", _info.RevisionSummary.Take(6)))
-		};
-		options.Controls.Add(revs, 0, 3);
-		options.SetColumnSpan(revs, 2);
-		replaceBox.Controls.Add(options);
-		replaceBox.Controls.Add(_replace);
+		_revIssued.Margin = new Padding(3, 5, 3, 0);
+		optRows.Controls.Add(_revIssued, 2, 0);
+		optRows.Controls.Add(Caption("Parámetros"), 0, 1);
+		_replaceInParams.Text = "Reemplazar en los parámetros que coinciden";
+		_replaceInParams.Checked = true;
+		_replaceInParams.AutoSize = true;
+		_replaceInParams.Margin = new Padding(3, 5, 3, 0);
+		_replaceInParams.CheckedChanged += (s, e) => UpdateMatches();
+		optRows.Controls.Add(_replaceInParams, 1, 1);
+		optRows.SetColumnSpan(_replaceInParams, 2);
+		options.Controls.Add(optRows);
 
-		var paramsBox = new GroupBox { Text = "Parámetros del membrete (elige cuáles cambiar y escribe el valor nuevo)", Dock = DockStyle.Fill };
-		var search = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, WrapContents = false };
-		search.Controls.Add(new Label { Text = "Buscar:", AutoSize = true, Margin = new Padding(0, 6, 4, 0) });
-		_paramSearch.Width = 220;
+		// ── Parámetros del membrete (por elegir)
+		var paramsBox = new GroupBox { Text = "Parámetros del membrete", Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 8) };
+		var search = Row();
+		search.Controls.Add(Caption("Buscar"));
+		_paramSearch.Width = 200;
 		_paramSearch.TextChanged += (s, e) => FilterParams();
 		search.Controls.Add(_paramSearch);
-		search.Controls.Add(new Label { Text = "  Amarillo = coincide con un valor a reemplazar", AutoSize = true, ForeColor = Color.DarkGoldenrod, Margin = new Padding(8, 6, 0, 0) });
+		_onlyMatches.Text = "Solo los que cambian";
+		_onlyMatches.AutoSize = true;
+		_onlyMatches.Margin = new Padding(12, 5, 0, 0);
+		_onlyMatches.CheckedChanged += (s, e) => FilterParams();
+		search.Controls.Add(_onlyMatches);
 
 		_params.Dock = DockStyle.Fill;
 		StyleGrid(_params);
-		_params.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "Cambiar", Width = 60 });
-		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Origen", Width = 130, ReadOnly = true });
+		_params.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "", Width = 30 });
 		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Parámetro", Width = 170, ReadOnly = true });
-		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Valor actual", Width = 150, ReadOnly = true });
-		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Nuevo valor", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Actual", Width = 140, ReadOnly = true });
+		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Nuevo", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+		_params.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Origen", Width = 110, ReadOnly = true });
 		_params.CurrentCellDirtyStateChanged += (s, e) => CommitCheckbox(_params);
 		_params.CellValueChanged += (s, e) =>
 		{
 			// Escribir un valor nuevo marca la fila.
-			if (e.RowIndex >= 0 && e.ColumnIndex == 4)
+			if (e.RowIndex >= 0 && e.ColumnIndex == 3)
 			{
-				_params.Rows[e.RowIndex].Cells[0].Value = !string.IsNullOrEmpty(_params.Rows[e.RowIndex].Cells[4].Value as string);
+				_params.Rows[e.RowIndex].Cells[0].Value = !string.IsNullOrEmpty(_params.Rows[e.RowIndex].Cells[3].Value as string);
 			}
 		};
 		paramsBox.Controls.Add(_params);
 		paramsBox.Controls.Add(search);
 
 		page.Controls.Add(paramsBox);
-		page.Controls.Add(replaceBox);
+		page.Controls.Add(options);
+		page.Controls.Add(change);
 		return page;
 	}
 
 	private TabPage BuildTextTab()
 	{
-		var page = new TabPage("3. Texto AS-BUILT") { Padding = new Padding(8), AutoScroll = true };
-		var grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2 };
-		grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
-		grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+		var page = new TabPage("Texto AS-BUILT") { Padding = new Padding(8), AutoScroll = true };
+		var stack = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
 
-		_placeText.Text = "Colocar el texto en las hojas marcadas";
+		_placeText.Text = "Colocar texto en las hojas";
 		_placeText.Checked = true;
 		_placeText.AutoSize = true;
 		_placeText.Font = new Font(Font, FontStyle.Bold);
-		AddRow(grid, null, _placeText);
+		stack.Controls.Add(_placeText);
 
+		// Contenido y formato
+		var format = Group("Texto", out TableLayoutPanel f);
 		_text.Text = "AS-BUILT";
-		_text.Width = 220;
-		AddRow(grid, "Texto", _text);
-		_typeName.Width = 220;
-		AddRow(grid, "Nombre del tipo de texto", _typeName);
-
-		AddSection(grid, "Gráficos");
-		_color.Size = new Size(120, 26);
-		_color.TextAlign = ContentAlignment.MiddleLeft;
-		_color.Click += (s, e) => PickColor();
-		AddRow(grid, "Color", _color);
-		AddRow(grid, "Grosor de línea", _lineWeight);
-		_background.DropDownStyle = ComboBoxStyle.DropDownList;
-		_background.Items.AddRange(new object[] { "Transparente", "Opaco" });
-		AddRow(grid, "Fondo", _background);
-		_border.Text = "Sí";
-		AddRow(grid, "Mostrar borde", _border);
-		AddRow(grid, "Desfase de línea directriz/borde (mm)", _leaderOffset);
-		_arrow.DropDownStyle = ComboBoxStyle.DropDown;
-		_arrow.Width = 260;
-		_arrow.Items.AddRange(_info.Arrowheads.Select(a => (object)a.Name).ToArray());
-		AddRow(grid, "Punta de flecha de directriz", _arrow);
-
-		AddSection(grid, "Texto");
+		_text.Width = 160;
+		_typeName.Width = 160;
+		AddPair(f, "Texto", _text, "Tipo", _typeName);
+		_size.Font = new Font(Font, FontStyle.Bold);
+		_size.Width = 80;
 		_font.DropDownStyle = ComboBoxStyle.DropDown;
-		_font.Width = 260;
+		_font.Width = 160;
 		_font.Items.Add("@Arial Unicode MS");
 		using (var fonts = new InstalledFontCollection())
 		{
-			_font.Items.AddRange(fonts.Families.Select(f => (object)f.Name).ToArray());
+			_font.Items.AddRange(fonts.Families.Select(x => (object)x.Name).ToArray());
 		}
 
-		AddRow(grid, "Tipo de letra", _font);
-		_size.Font = new Font(Font, FontStyle.Bold);
-		AddRow(grid, "Tamaño de texto (mm)", _size);
-		AddRow(grid, "Distancia de tabulación (mm)", _tab);
+		_tips.SetToolTip(_font, "Las fuentes con @ son de escritura vertical: si el texto sale girado usa Arial.");
+		AddPair(f, "Tamaño (mm)", _size, "Fuente", _font);
+		_color.Size = new Size(100, 25);
+		_color.TextAlign = ContentAlignment.MiddleLeft;
+		_color.Click += (s, e) => PickColor();
+		_widthFactor.Width = 80;
+		AddPair(f, "Color", _color, "Factor anchura", _widthFactor);
 		_bold.Text = "Negrita";
 		_italic.Text = "Cursiva";
 		_underline.Text = "Subrayado";
-		var styles = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
-		styles.Controls.AddRange(new Control[] { _bold, _italic, _underline });
-		AddRow(grid, "Estilo", styles);
-		AddRow(grid, "Factor de anchura", _widthFactor);
+		var styles = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+		foreach (CheckBox c in new[] { _bold, _italic, _underline })
+		{
+			c.AutoSize = true;
+			styles.Controls.Add(c);
+		}
 
-		AddSection(grid, "Ubicación en la hoja");
+		AddPair(f, "Estilo", styles, null, null);
+		stack.Controls.Add(format);
+
+		// Borde
+		var border = Group("Borde y directriz", out TableLayoutPanel b);
+		_border.Text = "Mostrar borde";
+		_border.AutoSize = true;
+		_background.DropDownStyle = ComboBoxStyle.DropDownList;
+		_background.Items.AddRange(new object[] { "Transparente", "Opaco" });
+		_background.Width = 110;
+		AddPair(b, "Borde", _border, "Fondo", _background);
+		_lineWeight.Width = 80;
+		_leaderOffset.Width = 80;
+		AddPair(b, "Grosor línea", _lineWeight, "Desfase (mm)", _leaderOffset);
+		_arrow.DropDownStyle = ComboBoxStyle.DropDown;
+		_arrow.Width = 160;
+		_arrow.Items.AddRange(_info.Arrowheads.Select(a => (object)a.Name).ToArray());
+		_tab.Width = 80;
+		AddPair(b, "Tabulación (mm)", _tab, "Flecha", _arrow);
+		stack.Controls.Add(border);
+
+		// Posición
+		var position = Group("Posición", out TableLayoutPanel p);
 		_anchor.DropDownStyle = ComboBoxStyle.DropDownList;
 		_anchor.Items.AddRange(AnchorNames);
 		_anchor.SelectedIndex = 0;
-		_anchor.Width = 220;
-		AddRow(grid, "Desde la esquina del membrete", _anchor);
-		AddRow(grid, "Margen horizontal hacia dentro (mm)", _marginX);
-		AddRow(grid, "Margen vertical hacia dentro (mm)", _marginY);
-		_replaceText.Text = "Borrar los textos de este tipo que ya estén en la hoja";
+		_anchor.Width = 250;
+		_anchor.SelectedIndexChanged += (s, e) =>
+		{
+			// Al volver a "Libre" desde una esquina, la posición se toma de donde quede el texto en la próxima vista previa.
+			if (_anchor.SelectedIndex == 0)
+			{
+				_freePositionKnown = false;
+			}
+
+			UpdateAnchorLabels();
+		};
+		AddPair(p, "Desde", _anchor, null, null);
+		_x.Width = 80;
+		_y.Width = 80;
+		_x.ValueChanged += (s, e) => _freePositionKnown |= _x.Focused;
+		_y.ValueChanged += (s, e) => _freePositionKnown |= _y.Focused;
+		AddPair(p, _xLabel, _x, _yLabel, _y);
+		_replaceText.Text = "Reemplazar los AS-BUILT que ya tenga la hoja";
 		_replaceText.Checked = true;
 		_replaceText.AutoSize = true;
-		AddRow(grid, null, _replaceText);
+		AddPair(p, "", _replaceText, null, null);
+		stack.Controls.Add(position);
 
-		AddSection(grid, "Muestra (tamaño real en papel)");
-		_sample.Size = new Size(380, 90);
+		// Muestra a tamaño real
+		_sample.Size = new Size(540, 80);
 		_sample.BackColor = Color.White;
 		_sample.BorderStyle = BorderStyle.FixedSingle;
+		_sample.Margin = new Padding(3, 8, 3, 3);
 		_sample.Paint += (s, e) => PaintSample(e.Graphics);
-		AddRow(grid, null, _sample);
+		_tips.SetToolTip(_sample, "Muestra a tamaño real de papel.");
+		stack.Controls.Add(_sample);
 
 		foreach (Control c in new Control[] { _text, _font, _size, _lineWeight, _background, _border, _leaderOffset, _bold, _italic, _underline, _widthFactor })
 		{
@@ -386,32 +440,51 @@ internal sealed class AsBuiltForm : Form
 			}
 		}
 
-		page.Controls.Add(grid);
+		_placeText.CheckedChanged += (s, e) =>
+		{
+			format.Enabled = border.Enabled = position.Enabled = _placeText.Checked;
+			if (!_placeText.Checked)
+			{
+				_zoom.Marker = null;
+			}
+		};
+
+		page.Controls.Add(stack);
 		return page;
 	}
 
 	private TabPage BuildHideTab()
 	{
-		var page = new TabPage("4. Ocultar") { Padding = new Padding(8) };
-		var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
-		layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-		layout.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
-		layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-		layout.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
-		layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-		layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+		var page = new TabPage("Ocultar") { Padding = new Padding(8) };
 
-		layout.Controls.Add(new Label
+		var clouds = new GroupBox { Text = "Revisiones y nubes", Dock = DockStyle.Top, Height = 104, Padding = new Padding(10, 4, 8, 4) };
+		var cloudRows = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+		_hideCloudsRev.Text = "Ocultar nubes y etiquetas de revisión";
+		_hideCloudsRev.Checked = true;
+		_tips.SetToolTip(_hideCloudsRev, "Todas las revisiones pasan a Mostrar: Ninguno.");
+		_hideCloudsViews.Text = "Ocultar la categoría Nubes de revisión en las vistas de las hojas";
+		_hideCloudsViews.Checked = true;
+		_tips.SetToolTip(_hideCloudsViews, "Visibilidad/Gráficos de la hoja y de sus vistas (o de su plantilla).");
+		_removeRevisions.Text = "Quitar las demás revisiones de las hojas (tabla de control de cambios)";
+		_tips.SetToolTip(_removeRevisions, "Deja solo la revisión As-Built. Las revisiones que vienen de nubes dibujadas en las vistas se mantienen.");
+		foreach (CheckBox c in new[] { _hideCloudsRev, _hideCloudsViews, _removeRevisions })
 		{
-			AutoSize = true,
-			MaximumSize = new Size(600, 0),
-			Margin = new Padding(0, 0, 0, 4),
-			Text = "Parámetros Sí/No del membrete (visibilidad). Marcado = Sí, desmarcado = No. Para ocultar la tabla de control " +
-				"de cambios desmarca su parámetro (p. ej. \"Mostrar tabla de revisiones\"). Solo se cambian los que toques."
-		}, 0, 0);
+			c.AutoSize = true;
+			c.Margin = new Padding(3, 4, 3, 0);
+			cloudRows.Controls.Add(c);
+		}
+
+		clouds.Controls.Add(cloudRows);
+
+		var lists = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(0, 6, 0, 0) };
+		lists.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+		lists.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
+
+		var yesNoBox = new GroupBox { Text = "Visibilidad del membrete (marcado = visible)", Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 8) };
 		_yesNo.Dock = DockStyle.Fill;
 		_yesNo.CheckOnClick = true;
 		_yesNo.IntegralHeight = false;
+		_yesNo.BorderStyle = BorderStyle.None;
 		foreach (ParamInfo p in _info.YesNoParams)
 		{
 			CheckState state = p.Values.Count > 1 ? CheckState.Indeterminate : p.Values.Contains("Sí") ? CheckState.Checked : CheckState.Unchecked;
@@ -425,60 +498,47 @@ internal sealed class AsBuiltForm : Form
 			_yesNo.Enabled = false;
 		}
 
-		layout.Controls.Add(_yesNo, 0, 1);
+		_tips.SetToolTip(_yesNo, "Parámetros Sí/No de la familia del membrete. Solo se cambian los que toques.");
+		yesNoBox.Controls.Add(_yesNo);
+		lists.Controls.Add(yesNoBox, 0, 0);
 
-		layout.Controls.Add(new Label
-		{
-			AutoSize = true,
-			MaximumSize = new Size(600, 0),
-			Margin = new Padding(0, 8, 0, 4),
-			Text = "Subcategorías del membrete a ocultar en las hojas (Visibilidad/Gráficos de la hoja). Úsalo si la tabla de " +
-				"control de cambios u otra parte del membrete está en su propia subcategoría."
-		}, 0, 2);
+		var subBox = new GroupBox { Text = "Subcategorías del membrete a ocultar", Dock = DockStyle.Fill, Padding = new Padding(8, 4, 8, 8) };
 		_subcats.Dock = DockStyle.Fill;
 		_subcats.CheckOnClick = true;
 		_subcats.IntegralHeight = false;
+		_subcats.BorderStyle = BorderStyle.None;
 		_subcats.Items.AddRange(_info.TitleBlockSubcategories.Cast<object>().ToArray());
-		layout.Controls.Add(_subcats, 0, 3);
+		_tips.SetToolTip(_subcats, "Se ocultan en la Visibilidad/Gráficos de cada hoja.");
+		subBox.Controls.Add(_subcats);
+		lists.Controls.Add(subBox, 0, 1);
 
-		var clouds = new GroupBox { Text = "Nubes de revisión", Dock = DockStyle.Top, Height = 78 };
-		_hideCloudsRev.Text = "Ocultar nubes y etiquetas de todas las revisiones (Revisiones de hoja → Mostrar: Ninguno)";
-		_hideCloudsRev.Checked = true;
-		_hideCloudsRev.AutoSize = true;
-		_hideCloudsRev.Location = new Point(10, 22);
-		_hideCloudsViews.Text = "Ocultar además las categorías Nubes de revisión y sus etiquetas en las vistas de las hojas";
-		_hideCloudsViews.Checked = true;
-		_hideCloudsViews.AutoSize = true;
-		_hideCloudsViews.Location = new Point(10, 46);
-		clouds.Controls.AddRange(new Control[] { _hideCloudsRev, _hideCloudsViews });
-		layout.Controls.Add(clouds, 0, 4);
-
-		page.Controls.Add(layout);
+		page.Controls.Add(lists);
+		page.Controls.Add(clouds);
 		return page;
 	}
 
 	private Control BuildPreviewPanel()
 	{
 		var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6) };
-		var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, WrapContents = false };
-		top.Controls.Add(new Label { Text = "Hoja:", AutoSize = true, Margin = new Padding(0, 7, 4, 0) });
+		var top = Row();
+		top.Controls.Add(Caption("Hoja"));
 		_previewSheet.DropDownStyle = ComboBoxStyle.DropDownList;
-		_previewSheet.Width = 300;
+		_previewSheet.Width = 280;
 		_previewSheet.Items.AddRange(_info.Sheets.Cast<object>().ToArray());
-		_previewSheet.SelectedItem = _info.Sheets.FirstOrDefault(s => s.Id == _info.ActiveSheetId) ?? _info.Sheets.FirstOrDefault();
+		_previewSheet.SelectedItem = ActiveOrFirst();
 		top.Controls.Add(_previewSheet);
-		var run = SmallButton("Vista previa (calca)", (s, e) => RunPreview());
+		var run = SmallButton("▶ Vista previa", (s, e) => RunPreview());
 		run.Font = new Font(Font, FontStyle.Bold);
 		top.Controls.Add(run);
 		top.Controls.Add(SmallButton("Ir al texto", (s, e) => ZoomToText()));
 		top.Controls.Add(SmallButton("Ajustar", (s, e) => _zoom.FitToView()));
 
 		_zoom.Dock = DockStyle.Fill;
-		_zoom.EmptyText = "Pulsa \"Vista previa (calca)\" para ver la hoja con los cambios.\n\n" +
-			"Se aplican en memoria, se exporta la imagen y se deshacen: el modelo no cambia.\n" +
-			"Rueda = zoom · arrastrar = mover · doble clic = ajustar.";
+		_zoom.EmptyText = "▶ Vista previa: muestra la hoja con los cambios (el modelo no cambia).\n\n" +
+			"Arrastra el texto AS-BUILT para moverlo · rueda = zoom · doble clic = ajustar";
+		_zoom.MarkerMoved += OnTextDragged;
 		_previewInfo.Dock = DockStyle.Bottom;
-		_previewInfo.Height = 40;
+		_previewInfo.Height = 24;
 		_previewInfo.ForeColor = Color.DimGray;
 
 		panel.Controls.Add(_zoom);
@@ -488,6 +548,9 @@ internal sealed class AsBuiltForm : Form
 	}
 
 	// ───────────────────────────── Hojas ─────────────────────────────
+
+	private SheetInfo ActiveOrFirst() =>
+		_info.Sheets.FirstOrDefault(s => s.Id == _info.ActiveSheetId) ?? _info.Sheets.FirstOrDefault();
 
 	private void FillSheets()
 	{
@@ -502,8 +565,7 @@ internal sealed class AsBuiltForm : Form
 				continue;
 			}
 
-			var item = new ListViewItem(new[] { s.Number, s.Name, s.TitleBlock }) { Tag = s, Checked = _sheetChecked[s.Id] };
-			_sheets.Items.Add(item);
+			_sheets.Items.Add(new ListViewItem(new[] { s.Number, s.Name, s.RevNumber ?? string.Empty, s.TitleBlock }) { Tag = s, Checked = _sheetChecked[s.Id] });
 		}
 
 		_sheets.EndUpdate();
@@ -523,7 +585,7 @@ internal sealed class AsBuiltForm : Form
 
 	private void OnlyActive()
 	{
-		ElementId target = _info.ActiveSheetId != ElementId.InvalidElementId ? _info.ActiveSheetId : (_previewSheet.SelectedItem as SheetInfo)?.Id;
+		ElementId target = ActiveOrFirst()?.Id;
 		foreach (ElementId id in _sheetChecked.Keys.ToList())
 		{
 			_sheetChecked[id] = id == target;
@@ -542,15 +604,61 @@ internal sealed class AsBuiltForm : Form
 
 	// ───────────────────────────── Membrete ─────────────────────────────
 
+	/// <summary>Valores del modelo que se ofrecen como "valor actual" de cada campo.</summary>
+	private IEnumerable<string> Candidates(int field)
+	{
+		var values = new List<string>();
+		IEnumerable<string> fromRevisions = field switch
+		{
+			0 => _info.RevNumbers,
+			1 => _info.RevDates,
+			_ => _info.RevDescriptions
+		};
+		values.AddRange(fromRevisions);
+
+		foreach (ParamInfo p in _info.Params)
+		{
+			string name = AsBuiltEngine.Normalize(p.Name);
+			foreach (string v in p.Values.Where(v => !string.IsNullOrWhiteSpace(v) && v != "<varios>"))
+			{
+				bool fits = field switch
+				{
+					0 => name.Contains("REV") && v.Length <= 8,
+					1 => DateLike.IsMatch(v.Trim()),
+					_ => name.Contains("DESC") || name.Contains("EMIS") || name.Contains("ESTADO")
+				};
+				if (fits)
+				{
+					values.Add(v.Trim());
+				}
+			}
+		}
+
+		return values.Distinct(StringComparer.CurrentCultureIgnoreCase);
+	}
+
+	/// <summary>Pone como "valor actual" la revisión vigente de la hoja (lo que hoy muestra el membrete).</summary>
+	private void LoadCurrentRevision(SheetInfo sheet)
+	{
+		string[] current = { sheet?.RevNumber, sheet?.RevDate, sheet?.RevDescription };
+		string[] fallback = { "R01", "22/06/2026", "EMITIDO PARA APROBACIÓN" };
+		for (int i = 0; i < 3; i++)
+		{
+			_fieldOld[i].Text = string.IsNullOrWhiteSpace(current[i]) ? fallback[i] : current[i];
+		}
+
+		UpdateMatches();
+	}
+
 	private void FillParams()
 	{
 		foreach (ParamInfo p in _info.Params)
 		{
-			int row = _params.Rows.Add(false, p.ScopeText, p.Name, p.DisplayValue, string.Empty);
+			int row = _params.Rows.Add(false, p.Name, p.DisplayValue, string.Empty, p.ScopeText);
 			_params.Rows[row].Tag = p;
 			if (p.Scope == ParamScope.MembreteTipo)
 			{
-				_params.Rows[row].Cells[1].ToolTipText = "Parámetro de tipo: cambia en todas las hojas que usan ese tipo de membrete.";
+				_params.Rows[row].Cells[4].ToolTipText = "De tipo: cambia en todas las hojas con ese membrete.";
 			}
 		}
 	}
@@ -562,13 +670,20 @@ internal sealed class AsBuiltForm : Form
 		foreach (DataGridViewRow row in _params.Rows)
 		{
 			var p = (ParamInfo)row.Tag;
-			row.Visible = filter.Length == 0 ||
-				(p.Name + " " + p.DisplayValue).IndexOf(filter, StringComparison.CurrentCultureIgnoreCase) >= 0;
+			bool text = filter.Length == 0 || (p.Name + " " + p.DisplayValue).IndexOf(filter, StringComparison.CurrentCultureIgnoreCase) >= 0;
+			bool changes = !_onlyMatches.Checked || row.Cells[2].Tag != null || (row.Cells[0].Value is bool b && b);
+			row.Visible = text && changes;
 		}
 	}
 
+	/// <summary>Muestra en la tabla qué parámetros cambiarán con el reemplazo (columna "Nuevo" en gris).</summary>
 	private void UpdateMatches()
 	{
+		if (_fieldOld[0] == null || _params.Columns.Count == 0)
+		{
+			return;
+		}
+
 		var olds = new Dictionary<string, string>();
 		foreach (Replacement r in ReadReplacements().Where(r => r != null))
 		{
@@ -582,25 +697,29 @@ internal sealed class AsBuiltForm : Form
 			string newValue = null;
 			bool hit = _replaceInParams.Checked && p.Values.Any(v => olds.TryGetValue(AsBuiltEngine.Normalize(v), out newValue));
 			row.DefaultCellStyle.BackColor = hit ? Color.FromArgb(255, 246, 190) : Color.White;
-			row.Cells[3].ToolTipText = hit ? $"Se reemplazará por \"{newValue}\"" : string.Empty;
+			row.Cells[2].Tag = hit ? newValue : null;
+			row.Cells[2].ToolTipText = hit ? "→ " + newValue : string.Empty;
 			if (hit)
 			{
 				matches++;
 			}
 		}
 
-		_status.Text = matches > 0 ? $"{matches} parámetro(s) del membrete coinciden con los valores a reemplazar." : string.Empty;
+		_status.Text = matches > 0 ? $"{matches} parámetro(s) cambian con el reemplazo" : string.Empty;
+		if (_onlyMatches.Checked)
+		{
+			FilterParams();
+		}
 	}
 
 	private List<Replacement> ReadReplacements()
 	{
 		var list = new List<Replacement>();
-		foreach (DataGridViewRow row in _replace.Rows)
+		for (int i = 0; i < 3; i++)
 		{
-			bool on = row.Cells[0].Value is bool b && b;
-			string old = (row.Cells[2].Value as string ?? string.Empty).Trim();
-			list.Add(on && old.Length > 0
-				? new Replacement { Field = row.Cells[1].Value as string, OldValue = old, NewValue = (row.Cells[3].Value as string ?? string.Empty).Trim() }
+			string old = _fieldOld[i].Text.Trim();
+			list.Add(_fieldOn[i].Checked && old.Length > 0
+				? new Replacement { Field = _fieldOn[i].Text, OldValue = old, NewValue = _fieldNew[i].Text.Trim() }
 				: null);
 		}
 
@@ -608,6 +727,16 @@ internal sealed class AsBuiltForm : Form
 	}
 
 	// ───────────────────────────── Texto ─────────────────────────────
+
+	private void UpdateAnchorLabels()
+	{
+		bool free = _anchor.SelectedIndex == 0;
+		_xLabel.Text = free ? "X (mm)" : "Margen X (mm)";
+		_yLabel.Text = free ? "Y (mm)" : "Margen Y (mm)";
+		string tip = free ? "Esquina superior izquierda del texto, medida desde la esquina inferior izquierda del membrete." : "Distancia hacia dentro desde la esquina.";
+		_tips.SetToolTip(_x, tip);
+		_tips.SetToolTip(_y, tip);
+	}
 
 	private void LoadStyle(TextStyleSettings s)
 	{
@@ -668,7 +797,7 @@ internal sealed class AsBuiltForm : Form
 	{
 		g.Clear(Color.White);
 		float pxPerMm = g.DpiX / 25.4f;
-		RectangleF box = DrawStamp(g, ReadStyle(), _text.Text, pxPerMm, new PointF(_sample.Width / 2f, _sample.Height / 2f),
+		RectangleF box = DrawStamp(g, ReadStyle(), _text.Text, pxPerMm, new PointF(_sample.Width / 2f, _sample.Height / 2f - 6),
 			StringAlignment.Center, StringAlignment.Center);
 		TextRenderer.DrawText(g, $"{_size.Value:0.##} mm · ancho ≈ {box.Width / pxPerMm:0.#} mm", new Font("Segoe UI", 7.5f),
 			new Point(4, _sample.Height - 16), Color.Gray);
@@ -730,37 +859,60 @@ internal sealed class AsBuiltForm : Form
 
 	// ───────────────────────────── Vista previa ─────────────────────────────
 
-	private void RunPreview()
+	private void RunPreview(bool keepView = false)
 	{
 		if (!(_previewSheet.SelectedItem is SheetInfo sheet))
 		{
 			return;
 		}
 
-		AsBuiltSettings settings = BuildSettings(requireSheets: false);
+		AsBuiltSettings settings = BuildSettings();
 		Cursor = Cursors.WaitCursor;
-		_previewInfo.Text = "Generando la vista previa de " + sheet + "…";
+		_previewInfo.Text = "Generando vista previa de " + sheet + "…";
 		_previewInfo.Refresh();
 		try
 		{
 			PreviewResult result = _preview(settings, sheet.Id);
-			if (result.Image != null && !result.Real && settings.PlaceText)
+			RectangleF? marker = null;
+			if (result.Image != null && settings.PlaceText)
 			{
-				// Sin simulación: se dibuja el texto encima de la imagen de la hoja (aproximado).
-				using Graphics g = Graphics.FromImage(result.Image);
-				float pxPerMm = PxPerFoot(result) / 304.8f;
-				PointF at = ToPixel(result, result.AnchorX, result.AnchorY);
-				DrawStamp(g, settings.Style, settings.Text, pxPerMm, at, HAlign(result.Anchor), VAlign(result.Anchor));
+				if (result.Real && result.HasTextBox)
+				{
+					PointF a = ToPixel(result, result.TextMinX, result.TextMaxY);
+					PointF b = ToPixel(result, result.TextMaxX, result.TextMinY);
+					marker = RectangleF.FromLTRB(a.X, a.Y, b.X, b.Y);
+				}
+				else
+				{
+					// Sin simulación: se dibuja el texto encima de la imagen de la hoja (aproximado).
+					using Graphics g = Graphics.FromImage(result.Image);
+					marker = DrawStamp(g, settings.Style, settings.Text, PxPerFoot(result) / (float)MmPerFoot,
+						ToPixel(result, result.AnchorX, result.AnchorY), HAlign(result.Anchor), VAlign(result.Anchor));
+				}
 			}
 
-			_zoom.Image?.Dispose();
+			// La primera vez, la posición libre parte de donde quedó el texto.
+			if (_anchor.SelectedIndex == 0 && !_freePositionKnown && marker is RectangleF m && result.Image != null)
+			{
+				SetFreePosition(result, m);
+			}
+
+			Image old = _zoom.Image;
 			_lastPreview = result;
-			_zoom.Image = result.Image;
-			_previewInfo.Text = (result.Real
-					? "Vista previa real de " + sheet + " (los cambios se aplicaron y se deshicieron; el modelo no cambió)."
-					: "Vista previa aproximada de " + sheet + ".") +
-				(string.IsNullOrEmpty(result.Message) ? string.Empty : "  " + result.Message);
-			if (result.Image != null && settings.PlaceText)
+			if (keepView)
+			{
+				_zoom.ReplaceImage(result.Image);
+			}
+			else
+			{
+				_zoom.Image = result.Image;
+			}
+
+			old?.Dispose();
+			_zoom.Marker = marker;
+			_previewInfo.Text = (result.Real ? "Vista previa real de " : "Vista previa aproximada de ") + sheet +
+				(string.IsNullOrEmpty(result.Message) ? string.Empty : " · " + result.Message);
+			if (!keepView && marker != null)
 			{
 				ZoomToText();
 			}
@@ -775,6 +927,29 @@ internal sealed class AsBuiltForm : Form
 		}
 	}
 
+	/// <summary>El usuario soltó el texto en otro sitio: pasa a posición libre y se vuelve a generar la vista previa.</summary>
+	private void OnTextDragged(RectangleF rect)
+	{
+		if (_lastPreview?.Image == null)
+		{
+			return;
+		}
+
+		_anchor.SelectedIndex = 0;
+		SetFreePosition(_lastPreview, rect);
+		RunPreview(keepView: true);
+	}
+
+	private void SetFreePosition(PreviewResult r, RectangleF rectPx)
+	{
+		double pxPerFoot = PxPerFoot(r);
+		double left = r.MinX + rectPx.X / pxPerFoot;
+		double top = r.MaxY - rectPx.Y / (r.Image.Height / Math.Max(1e-6, r.MaxY - r.MinY));
+		_x.Value = Clamp(_x, (left - r.TbMinX) * MmPerFoot);
+		_y.Value = Clamp(_y, (top - r.TbMinY) * MmPerFoot);
+		_freePositionKnown = true;
+	}
+
 	private void ZoomToText()
 	{
 		PreviewResult r = _lastPreview;
@@ -783,24 +958,11 @@ internal sealed class AsBuiltForm : Form
 			return;
 		}
 
-		PointF a;
-		PointF b;
-		if (r.HasTextBox)
-		{
-			a = ToPixel(r, r.TextMinX, r.TextMaxY);
-			b = ToPixel(r, r.TextMaxX, r.TextMinY);
-		}
-		else
-		{
-			a = ToPixel(r, r.AnchorX, r.AnchorY);
-			b = a;
-		}
-
-		// Encuadre de unos 160 x 100 mm alrededor del texto.
-		float pxPerMm = PxPerFoot(r) / 304.8f;
-		var center = new PointF((a.X + b.X) / 2f, (a.Y + b.Y) / 2f);
-		float w = Math.Max(Math.Abs(b.X - a.X) * 3f, 160 * pxPerMm);
-		float h = Math.Max(Math.Abs(b.Y - a.Y) * 3f, 100 * pxPerMm);
+		RectangleF area = _zoom.Marker ?? new RectangleF(ToPixel(r, r.AnchorX, r.AnchorY), SizeF.Empty);
+		float pxPerMm = PxPerFoot(r) / (float)MmPerFoot;
+		var center = new PointF(area.X + area.Width / 2f, area.Y + area.Height / 2f);
+		float w = Math.Max(area.Width * 3f, 220 * pxPerMm);
+		float h = Math.Max(area.Height * 3f, 160 * pxPerMm);
 		_zoom.ZoomTo(new RectangleF(center.X - w / 2f, center.Y - h / 2f, w, h));
 	}
 
@@ -815,25 +977,25 @@ internal sealed class AsBuiltForm : Form
 
 	private static StringAlignment HAlign(TextAnchor a) => a switch
 	{
-		TextAnchor.SuperiorIzquierda or TextAnchor.InferiorIzquierda => StringAlignment.Near,
+		TextAnchor.Libre or TextAnchor.SuperiorIzquierda or TextAnchor.InferiorIzquierda => StringAlignment.Near,
 		TextAnchor.Centro => StringAlignment.Center,
 		_ => StringAlignment.Far
 	};
 
 	private static StringAlignment VAlign(TextAnchor a) => a switch
 	{
-		TextAnchor.SuperiorDerecha or TextAnchor.SuperiorIzquierda => StringAlignment.Near,
+		TextAnchor.Libre or TextAnchor.SuperiorDerecha or TextAnchor.SuperiorIzquierda => StringAlignment.Near,
 		TextAnchor.Centro => StringAlignment.Center,
 		_ => StringAlignment.Far
 	};
 
 	// ───────────────────────────── Aplicar ─────────────────────────────
 
-	private AsBuiltSettings BuildSettings(bool requireSheets)
+	private AsBuiltSettings BuildSettings()
 	{
 		_params.EndEdit();
-		_replace.EndEdit();
 		List<Replacement> replacements = ReadReplacements();
+		var anchor = (TextAnchor)_anchor.SelectedIndex;
 		var s = new AsBuiltSettings
 		{
 			SheetIds = _info.Sheets.Where(x => _sheetChecked[x.Id]).Select(x => x.Id).ToList(),
@@ -846,20 +1008,22 @@ internal sealed class AsBuiltForm : Form
 			PlaceText = _placeText.Checked,
 			Text = _text.Text,
 			Style = ReadStyle(),
-			Anchor = (TextAnchor)_anchor.SelectedIndex,
-			MarginXMm = (double)_marginX.Value,
-			MarginYMm = (double)_marginY.Value,
+			// Libre sin posición conocida todavía: primero se coloca arriba a la derecha y luego se arrastra.
+			Anchor = anchor == TextAnchor.Libre && !_freePositionKnown ? TextAnchor.SuperiorDerecha : anchor,
+			XMm = (double)_x.Value,
+			YMm = (double)_y.Value,
 			ReplaceExistingText = _replaceText.Checked,
 			HideCloudsByRevision = _hideCloudsRev.Checked,
-			HideCloudsInViews = _hideCloudsViews.Checked
+			HideCloudsInViews = _hideCloudsViews.Checked,
+			RemoveOtherRevisions = _removeRevisions.Checked
 		};
 
 		// En "Agregar revisión nueva" los valores nuevos se usan aunque el valor actual esté vacío.
 		if (s.RevisionMode == RevisionMode.AgregarNueva)
 		{
-			s.RevNumber ??= ReplacementFromRow(0);
-			s.RevDate ??= ReplacementFromRow(1);
-			s.RevDescription ??= ReplacementFromRow(2);
+			s.RevNumber ??= NewOnly(0);
+			s.RevDate ??= NewOnly(1);
+			s.RevDescription ??= NewOnly(2);
 		}
 
 		foreach (DataGridViewRow row in _params.Rows)
@@ -867,7 +1031,7 @@ internal sealed class AsBuiltForm : Form
 			if (row.Cells[0].Value is bool b && b)
 			{
 				var p = (ParamInfo)row.Tag;
-				s.Edits.Add(new ParamEdit { Name = p.Name, Scope = p.Scope, Value = row.Cells[4].Value as string ?? string.Empty });
+				s.Edits.Add(new ParamEdit { Name = p.Name, Scope = p.Scope, Value = row.Cells[3].Value as string ?? string.Empty });
 			}
 		}
 
@@ -884,51 +1048,43 @@ internal sealed class AsBuiltForm : Form
 		return s;
 	}
 
-	private Replacement ReplacementFromRow(int index)
-	{
-		DataGridViewRow row = _replace.Rows[index];
-		return new Replacement { Field = row.Cells[1].Value as string, OldValue = string.Empty, NewValue = (row.Cells[3].Value as string ?? string.Empty).Trim() };
-	}
+	private Replacement NewOnly(int i) =>
+		_fieldOn[i].Checked ? new Replacement { Field = _fieldOn[i].Text, OldValue = string.Empty, NewValue = _fieldNew[i].Text.Trim() } : null;
 
 	private void OnApply()
 	{
-		AsBuiltSettings s = BuildSettings(requireSheets: true);
+		AsBuiltSettings s = BuildSettings();
 		if (s.SheetIds.Count == 0)
 		{
 			MessageBox.Show(this, "Marca al menos una hoja.", "EMASY · As-Built", MessageBoxButtons.OK, MessageBoxIcon.Information);
 			return;
 		}
 
-		var summary = new List<string> { $"Hojas: {s.SheetIds.Count}" };
-		string changes = string.Join(", ", s.Replacements().Select(r => $"{r.OldValue} → {r.NewValue}"));
-		if (changes.Length > 0)
+		if (s.PlaceText && (TextAnchor)_anchor.SelectedIndex == TextAnchor.Libre && !_freePositionKnown &&
+			MessageBox.Show(this, "Aún no ubicaste el texto en la vista previa: irá en la esquina superior derecha.\n¿Continuar?",
+				"EMASY · As-Built", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
 		{
-			summary.Add("Reemplazos: " + changes);
+			return;
 		}
 
-		summary.Add("Revisiones: " + RevisionModes[(int)s.RevisionMode]);
+		var lines = new List<string> { $"Hojas: {s.SheetIds.Count}" };
+		string changes = string.Join("   ", s.Replacements().Select(r => $"{r.OldValue} → {r.NewValue}"));
+		if (changes.Length > 0)
+		{
+			lines.Add("Cambio: " + changes);
+		}
+
 		if (s.Edits.Count > 0)
 		{
-			summary.Add($"Parámetros elegidos: {s.Edits.Count}" +
-				(s.Edits.Any(e => e.Scope == ParamScope.MembreteTipo) ? " (incluye parámetros de tipo)" : string.Empty));
+			lines.Add($"Parámetros elegidos: {s.Edits.Count}");
 		}
 
 		if (s.PlaceText)
 		{
-			summary.Add($"Texto \"{s.Text}\" tipo \"{s.Style.TypeName}\" de {s.Style.SizeMm:0.##} mm en {AnchorNames[(int)s.Anchor].ToLower()}");
+			lines.Add($"Texto: \"{s.Text}\" {s.Style.SizeMm:0.##} mm");
 		}
 
-		if (s.YesNo.Count > 0 || s.HideSubcategories.Count > 0)
-		{
-			summary.Add($"Ocultar: {s.YesNo.Count} parámetro(s) Sí/No, {s.HideSubcategories.Count} subcategoría(s)");
-		}
-
-		if (s.HideCloudsByRevision || s.HideCloudsInViews)
-		{
-			summary.Add("Nubes de revisión: ocultas");
-		}
-
-		if (MessageBox.Show(this, string.Join("\n", summary) + "\n\n¿Aplicar? (se puede deshacer con Ctrl+Z)", "EMASY · As-Built",
+		if (MessageBox.Show(this, string.Join("\n", lines) + "\n\n¿Aplicar? (Ctrl+Z lo deshace)", "EMASY · As-Built",
 				MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
 		{
 			return;
@@ -954,17 +1110,66 @@ internal sealed class AsBuiltForm : Form
 		DecimalPlaces = decimals,
 		Increment = decimals == 0 ? 1 : 0.1m,
 		Value = value,
-		Width = 110
+		Width = 90
 	};
 
 	private static decimal Clamp(NumericUpDown n, double value) =>
 		Math.Max(n.Minimum, Math.Min(n.Maximum, Math.Round((decimal)value, n.DecimalPlaces)));
 
+	private static FlowLayoutPanel Row() => new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false };
+
+	private static Label Caption(string text) => new Label { Text = text, AutoSize = true, Margin = new Padding(3, 7, 6, 0) };
+
+	private static Label Header(string text) => new Label
+	{
+		Text = text,
+		AutoSize = true,
+		ForeColor = Color.DimGray,
+		Margin = new Padding(3, 2, 3, 0)
+	};
+
 	private static Button SmallButton(string text, EventHandler click)
 	{
-		var b = new Button { Text = text, AutoSize = true, Margin = new Padding(8, 2, 0, 0) };
+		var b = new Button { Text = text, AutoSize = true, Margin = new Padding(6, 2, 0, 0) };
 		b.Click += click;
 		return b;
+	}
+
+	private static GroupBox Group(string title, out TableLayoutPanel grid)
+	{
+		var box = new GroupBox { Text = title, Width = 560, AutoSize = true, Padding = new Padding(8, 4, 8, 6), Margin = new Padding(3, 8, 3, 0) };
+		grid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4 };
+		grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+		grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+		grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100));
+		grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+		box.Controls.Add(grid);
+		return box;
+	}
+
+	/// <summary>Una fila con dos pares etiqueta/control (el segundo par es opcional).</summary>
+	private static void AddPair(TableLayoutPanel grid, object label1, Control control1, object label2, Control control2)
+	{
+		int row = grid.RowCount++;
+		grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+		grid.Controls.Add(AsLabel(label1), 0, row);
+		grid.Controls.Add(control1, 1, row);
+		if (control2 == null)
+		{
+			grid.SetColumnSpan(control1, 3);
+			return;
+		}
+
+		grid.Controls.Add(AsLabel(label2), 2, row);
+		grid.Controls.Add(control2, 3, row);
+	}
+
+	private static Label AsLabel(object label)
+	{
+		Label l = label as Label ?? new Label { Text = label as string ?? string.Empty };
+		l.AutoSize = true;
+		l.Margin = new Padding(3, 7, 3, 0);
+		return l;
 	}
 
 	private static void StyleGrid(DataGridView grid)
@@ -974,6 +1179,7 @@ internal sealed class AsBuiltForm : Form
 		grid.AllowUserToResizeRows = false;
 		grid.RowHeadersVisible = false;
 		grid.BackgroundColor = Color.White;
+		grid.BorderStyle = BorderStyle.None;
 		grid.SelectionMode = DataGridViewSelectionMode.CellSelect;
 		grid.EditMode = DataGridViewEditMode.EditOnEnter;
 		grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
@@ -987,50 +1193,12 @@ internal sealed class AsBuiltForm : Form
 		}
 	}
 
-	private static void AddRow(TableLayoutPanel grid, string label, Control control)
-	{
-		int row = grid.RowCount++;
-		grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-		if (label == null)
-		{
-			grid.Controls.Add(control, 0, row);
-			grid.SetColumnSpan(control, 2);
-		}
-		else
-		{
-			grid.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(3, 7, 3, 0) }, 0, row);
-			grid.Controls.Add(control, 1, row);
-		}
-
-		if (control is CheckBox cb)
-		{
-			cb.AutoSize = true;
-		}
-	}
-
-	private static void AddSection(TableLayoutPanel grid, string title)
-	{
-		var label = new Label
-		{
-			Text = title,
-			AutoSize = false,
-			Height = 24,
-			Dock = DockStyle.Fill,
-			TextAlign = ContentAlignment.BottomLeft,
-			Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-			ForeColor = Color.FromArgb(40, 70, 130),
-			Margin = new Padding(0, 8, 0, 2)
-		};
-		AddRow(grid, null, label);
-	}
-
 	private sealed class YesNoItem
 	{
 		public YesNoItem(ParamInfo param) => Param = param;
 
 		public ParamInfo Param { get; }
 
-		public override string ToString() =>
-			Param.Name + "   (" + Param.ScopeText + (Param.Values.Count > 1 ? ", valores distintos" : string.Empty) + ")";
+		public override string ToString() => Param.Name + (Param.Scope == ParamScope.MembreteTipo ? "  (tipo)" : string.Empty);
 	}
 }

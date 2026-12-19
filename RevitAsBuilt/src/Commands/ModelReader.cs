@@ -55,8 +55,15 @@ internal static class ModelReader
 				Id = sheet.Id,
 				Number = sheet.SheetNumber,
 				Name = sheet.Name,
-				TitleBlock = tb == null ? "(sin membrete)" : tb.Symbol.FamilyName + " : " + tb.Symbol.Name
+				TitleBlock = tb == null ? "(sin membrete)" : tb.Symbol.FamilyName + " : " + tb.Symbol.Name,
+				RevNumber = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION)?.AsString(),
+				RevDate = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION_DATE)?.AsString(),
+				RevDescription = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION_DESCRIPTION)?.AsString()
 			});
+			foreach (ElementId revId in sheet.GetAllRevisionIds())
+			{
+				AddValue(info.RevNumbers, sheet.GetRevisionNumberOnSheet(revId));
+			}
 
 			var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			Collect(sheet, ParamScope.Hoja, parameters, sheetNames, null);
@@ -95,7 +102,8 @@ internal static class ModelReader
 		{
 			if (doc.GetElement(id) is Revision r)
 			{
-				info.RevisionSummary.Add($"{r.SequenceNumber}. {r.RevisionDate}  ·  {r.Description}{(r.Issued ? "  (emitida)" : string.Empty)}");
+				AddValue(info.RevDates, r.RevisionDate);
+				AddValue(info.RevDescriptions, r.Description);
 			}
 		}
 
@@ -236,6 +244,14 @@ internal static class ModelReader
 		s.Underline = (type.get_Parameter(BuiltInParameter.TEXT_STYLE_UNDERLINE)?.AsInteger() ?? 0) == 1;
 		s.WidthFactor = type.get_Parameter(BuiltInParameter.TEXT_WIDTH_SCALE)?.AsDouble() ?? s.WidthFactor;
 		return s;
+	}
+
+	private static void AddValue(SortedSet<string> set, string value)
+	{
+		if (!string.IsNullOrWhiteSpace(value))
+		{
+			set.Add(value.Trim());
+		}
 	}
 
 	private static double Mm(Parameter p, double fallback) => p == null ? fallback : Math.Round(p.AsDouble() * 304.8, 4);
