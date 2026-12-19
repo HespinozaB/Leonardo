@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Windows.Forms;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
@@ -28,29 +27,25 @@ public class AsBuiltCommand : IExternalCommand
 			return Result.Cancelled;
 		}
 
-		// La ventana es modal: mientras está abierta el comando sigue activo y puede usar la API (vista previa).
-		using var form = new AsBuiltForm(info, (settings, sheetId) => AsBuiltEngine.Preview(doc, settings, sheetId));
-		if (form.ShowDialog(new RevitWindow(commandData.Application.MainWindowHandle)) != DialogResult.OK || form.Settings == null)
+		// La ventana es modal: mientras está abierta el comando sigue activo y puede usar la API
+		// (vista previa, ubicar parámetros y aplicar sin cerrar).
+		var actions = new RevitActions
 		{
-			return Result.Cancelled;
-		}
+			Preview = (settings, sheetId) => AsBuiltEngine.Preview(doc, settings, sheetId),
+			Locate = (sheetId, candidates, progress) => AsBuiltEngine.LocateParameters(doc, sheetId, candidates, progress),
+			Apply = settings => AsBuiltEngine.Apply(doc, settings, out _)
+		};
 
 		try
 		{
-			List<string> report = AsBuiltEngine.Apply(doc, form.Settings, out _);
-			var dialog = new TaskDialog("EMASY · As-Built")
-			{
-				MainInstruction = $"Listo: {form.Settings.SheetIds.Count} hoja(s) pasadas a As-Built.",
-				MainContent = report.Count == 0 ? "No había nada que cambiar." : "• " + string.Join("\n• ", report),
-				FooterText = "Todo se hizo en una sola operación: Ctrl+Z lo deshace."
-			};
-			dialog.Show();
-			return Result.Succeeded;
+			using var form = new AsBuiltForm(info, actions);
+			form.ShowDialog(new RevitWindow(commandData.Application.MainWindowHandle));
+			return form.Applied ? Result.Succeeded : Result.Cancelled;
 		}
 		catch (Exception ex)
 		{
 			message = ex.Message;
-			TaskDialog.Show("EMASY · As-Built", "No se pudo aplicar: " + ex.Message);
+			TaskDialog.Show("EMASY · As-Built", "Error: " + ex.Message);
 			return Result.Failed;
 		}
 	}

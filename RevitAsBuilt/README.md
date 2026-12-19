@@ -6,56 +6,17 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
-## Novedades 1.1
-* **Texto libre**: en la vista previa el texto AS-BUILT se **arrastra con el ratón** al lugar que quieras; al soltarlo se regenera la vista previa y la posición queda en X/Y (mm desde la esquina inferior izquierda del membrete), igual para todas las hojas.
-* **Valor actual elegible**: Rev N°, Fecha y Descripción se eligen de una lista con los valores del modelo (revisiones y parámetros) y arrancan con la revisión vigente de la hoja.
-* Ventana más ordenada y con menos texto (las explicaciones están en los globos de ayuda).
-* Opción para **quitar las demás revisiones de las hojas** (tabla de control de cambios).
+## Asistente en 5 pasos (versión 1.2)
+Abajo siempre: **◀ Atrás · Siguiente ▶ · Cerrar**. Desde el paso 2 la hoja se ve a la derecha (vista previa real: los cambios se aplican en memoria, se exporta la imagen y se deshacen).
 
-### 1. Hojas
-Marca los planos que pasan a As-Built (buscar, todas, ninguna, solo la activa). Al seleccionar uno se usa para la vista previa.
-
-### 2. Membrete
-* **Reemplazar valores** (como en la imagen de referencia), cada fila se puede activar o desactivar:
-
-  | Campo | Valor actual | Valor nuevo |
-  |---|---|---|
-  | Rev N° | R01 | AB |
-  | Fecha | 22/06/2026 | 09/02/2027 |
-  | Descripción | EMITIDO PARA APROBACIÓN | As Built |
-
-  Se reemplaza en los parámetros de la hoja y del membrete que tengan ese valor (no distingue mayúsculas ni tildes). Los que coinciden se ven en **amarillo** en la tabla de parámetros.
-* **Revisiones de Revit**: la tabla *Rev N° / Fecha / Descripción* suele salir de las revisiones del proyecto. Opciones:
-  * **Modificar la revisión que coincide** (la que en la hoja se numera R01, o tiene esa fecha o descripción): cambia su fecha y descripción, y para que se numere **AB** le asigna una secuencia alfanumérica `EMASY As-Built AB`. Si estaba emitida se libera, se edita y se vuelve a emitir.
-  * **Agregar una revisión nueva** con los valores nuevos y añadirla a las hojas marcadas.
-  * **No modificar** las revisiones.
-* **Parámetros del membrete (por elegir)**: todos los parámetros editables de la hoja, del membrete (ejemplar) y del tipo de membrete, con su valor actual. Escribe el valor nuevo (se marca solo) y se aplica a todas las hojas marcadas. Los de **tipo** cambian en todas las hojas que usan ese tipo.
-
-### 3. Texto AS-BUILT
-Crea o actualiza el tipo de texto **AS-BUILT** con las propiedades de la imagen (si el tipo ya existe en el modelo, la ventana carga sus valores):
-
-| Propiedad | Valor por defecto |
-|---|---|
-| Color | Rojo (255,0,0) |
-| Grosor de línea | 2 |
-| Fondo | Transparente |
-| Mostrar borde | Sí |
-| Desfase de línea directriz/borde | 0.05 mm |
-| Punta de flecha de directriz | eBIM - Flecha Llena 30 Grados |
-| Tipo de letra | @Arial Unicode MS |
-| Tamaño de texto | **3.5 mm** |
-| Distancia de tabulación | 6 mm |
-| Negrita / Cursiva / Subrayado | Sí / No / No |
-| Factor de anchura | 0.9 |
-
-Coloca el texto en cada hoja desde una esquina del membrete (o el centro) con márgenes hacia dentro en mm, y puede borrar los textos AS-BUILT anteriores de la hoja para no duplicarlos. Una **muestra a tamaño real** ayuda a confirmar el tamaño.
-
-> Nota: en Windows las fuentes que empiezan por `@` son las de escritura vertical. Se deja `@Arial Unicode MS` porque es lo que tiene el tipo de referencia; si en la vista previa el texto sale girado, elige `Arial Unicode MS` o `Arial`.
-
-### 4. Ocultar (por elegir)
-* **Parámetros Sí/No del membrete** (visibilidad): marcado = Sí, desmarcado = No. Para ocultar la tabla de control de cambios desmarca su parámetro (p. ej. *Mostrar tabla de revisiones*). Solo se cambian los que toques.
-* **Subcategorías del membrete**: se ocultan en la Visibilidad/Gráficos de las hojas (útil si la tabla u otra parte del membrete está en su propia subcategoría).
-* **Nubes de revisión**: oculta nubes y etiquetas de todas las revisiones (*Mostrar: Ninguno*) y, además, las categorías *Nubes de revisión* y *Etiquetas de nube de revisión* en las hojas y sus vistas (si una vista usa plantilla se cambia la plantilla).
+1. **Hojas**: marca los planos. Arriba: **Plantilla** (las guardadas), **Importar…** y **Exportar…** la configuración (`.asbuilt.xml`).
+2. **Membrete – Cambio de revisión**: Rev N°, Fecha y Descripción con **valor actual fijo** (se elige de una lista con los valores del modelo; arranca con la revisión vigente de la hoja) → **valor nuevo**.
+   * **+ Elegir más parámetros**: agrega otros parámetros del membrete a la lista (se quitan con ✕).
+   * **Seleccionar en el plano**: ubica en la hoja dónde se ve cada parámetro (los vacía uno a uno en memoria y compara imágenes; el modelo no cambia) y los dibuja en azul. Encierra con un recuadro o haz clic en los que quieras cambiar: se agregan a la lista (en naranja).
+   * La revisión que hoy tiene el valor actual recibe su propia secuencia con un solo valor ("AB"), así nunca sale "ABAB".
+3. **Etiqueta AS-BUILT**: se coloca y se **arrastra libremente** en la hoja; desde la **esquina rosa** se cambia su tamaño (o escribe Tamaño, X, Y). Debajo, el formato del tipo de texto (fuente, color, N/K/S, factor de anchura, borde, fondo, grosor, desfase, flecha, tabulación).
+4. **Ocultar elementos**: nubes de revisión · etiquetas de revisión · **tablas cuyo nombre contenga…** (escribe el criterio o **Elegir en el plano** y haz clic en una tabla; en rojo las que se ocultan y la lista dice cuáles). La tabla de revisiones que vive dentro del membrete no se puede ocultar sola: se vacía (sin título, encabezados ni filas), lo que afecta a las hojas con ese membrete.
+5. **Revisar y aplicar**: resumen + vista previa de todo. **Aplicar** (sigue abierto), **Aplicar y cerrar**, **Cerrar** y **Exportar plantilla…** (queda en `%AppData%\EMASY\AsBuilt\Plantillas` y aparece en el paso 1).
 
 ## Vista previa (calca)
 Panel derecho, botón **Vista previa (calca)**: aplica todos los cambios a la hoja elegida dentro de un grupo de transacciones, exporta la hoja como imagen y **deshace todo** (el modelo no cambia). Rueda = zoom, arrastrar = mover, doble clic = ajustar, **Ir al texto** encuadra el AS-BUILT. Si Revit no puede simular los cambios, muestra la hoja actual con el texto dibujado encima (aproximado).

@@ -82,17 +82,6 @@ internal static class ModelReader
 			(p.IsYesNo ? info.YesNoParams : info.Params).Add(p);
 		}
 
-		Category titleBlocks = Category.GetCategory(doc, BuiltInCategory.OST_TitleBlocks);
-		if (titleBlocks != null)
-		{
-			foreach (Category sub in titleBlocks.SubCategories)
-			{
-				info.TitleBlockSubcategories.Add(new NamedId { Id = sub.Id, Name = sub.Name });
-			}
-
-			info.TitleBlockSubcategories.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.CurrentCultureIgnoreCase));
-		}
-
 		info.Arrowheads = GetArrowheads(doc)
 			.Select(t => new NamedId { Id = t.Id, Name = t.Name })
 			.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
@@ -213,7 +202,7 @@ internal static class ModelReader
 			string key = scope + "|" + name;
 			if (!into.TryGetValue(key, out ParamInfo info))
 			{
-				info = new ParamInfo { Name = name, Scope = scope, IsYesNo = yesNo };
+				info = new ParamInfo { Name = name, Scope = scope, IsYesNo = yesNo, IsText = p.StorageType == StorageType.String };
 				into.Add(key, info);
 			}
 

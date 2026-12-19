@@ -6,30 +6,18 @@ using Color = System.Drawing.Color;
 namespace RevitAsBuilt.Commands;
 
 /// <summary>Dónde vive un parámetro del membrete.</summary>
-internal enum ParamScope
+public enum ParamScope
 {
 	Hoja,
 	MembreteEjemplar,
 	MembreteTipo
 }
 
-/// <summary>Esquina del membrete (cajetín) desde la que se mide la posición del texto AS-BUILT.</summary>
+/// <summary>Esquina del membrete desde la que se mide la posición del texto (Libre = posición arrastrada).</summary>
 internal enum TextAnchor
 {
 	Libre,
-	SuperiorDerecha,
-	SuperiorIzquierda,
-	InferiorDerecha,
-	InferiorIzquierda,
-	Centro
-}
-
-/// <summary>Qué hacer con las revisiones de Revit (las que llenan la tabla Rev N° / Fecha / Descripción).</summary>
-internal enum RevisionMode
-{
-	ModificarCoincidente,
-	AgregarNueva,
-	NoTocar
+	SuperiorDerecha
 }
 
 internal sealed class SheetInfo
@@ -50,16 +38,19 @@ internal sealed class ParamInfo
 	public string Name;
 	public ParamScope Scope;
 	public bool IsYesNo;
+	public bool IsText;
 	public readonly HashSet<string> Values = new HashSet<string>();
 
 	public string ScopeText => Scope switch
 	{
 		ParamScope.Hoja => "Hoja",
-		ParamScope.MembreteEjemplar => "Membrete (ejemplar)",
+		ParamScope.MembreteEjemplar => "Membrete",
 		_ => "Membrete (tipo)"
 	};
 
 	public string DisplayValue => Values.Count == 0 ? string.Empty : Values.Count == 1 ? First() : "<varios>";
+
+	public string Key => Scope + "|" + Name;
 
 	private string First()
 	{
@@ -80,7 +71,7 @@ internal sealed class NamedId
 	public override string ToString() => Name;
 }
 
-/// <summary>Lo que el formulario necesita saber del modelo (se lee una vez al abrir).</summary>
+/// <summary>Lo que el asistente necesita saber del modelo (se lee una vez al abrir).</summary>
 internal sealed class ModelInfo
 {
 	public string DocumentTitle;
@@ -88,10 +79,9 @@ internal sealed class ModelInfo
 	public ElementId ActiveSheetId = ElementId.InvalidElementId;
 	public List<ParamInfo> Params = new List<ParamInfo>();
 	public List<ParamInfo> YesNoParams = new List<ParamInfo>();
-	public List<NamedId> TitleBlockSubcategories = new List<NamedId>();
 	public List<NamedId> Arrowheads = new List<NamedId>();
 
-	/// <summary>Valores que ya existen en el modelo, para elegir el "valor actual" de cada campo.</summary>
+	/// <summary>Valores que ya existen en el modelo, para elegir el "valor actual" de cada campo de revisión.</summary>
 	public SortedSet<string> RevNumbers = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
 	public SortedSet<string> RevDates = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
 	public SortedSet<string> RevDescriptions = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
@@ -101,10 +91,12 @@ internal sealed class ModelInfo
 }
 
 /// <summary>Propiedades del tipo de texto (las de "Propiedades de tipo" de Revit). Medidas en mm de papel.</summary>
-internal sealed class TextStyleSettings
+public sealed class TextStyleSettings
 {
 	public string TypeName = "AS-BUILT";
-	public Color Color = Color.FromArgb(255, 0, 0);
+	public int ColorR = 255;
+	public int ColorG;
+	public int ColorB;
 	public int LineWeight = 2;
 	public bool Transparent = true;
 	public bool ShowBorder = true;
@@ -117,30 +109,43 @@ internal sealed class TextStyleSettings
 	public bool Italic;
 	public bool Underline;
 	public double WidthFactor = 0.9;
+
+	internal Color Color
+	{
+		get => Color.FromArgb(ColorR, ColorG, ColorB);
+		set
+		{
+			ColorR = value.R;
+			ColorG = value.G;
+			ColorB = value.B;
+		}
+	}
 }
 
-internal sealed class Replacement
+/// <summary>Cambio por valor (Rev N°, Fecha, Descripción): donde diga OldValue pasa a decir NewValue.</summary>
+public sealed class Replacement
 {
 	public string Field;
 	public string OldValue;
 	public string NewValue;
 }
 
-internal sealed class ParamEdit
+/// <summary>Parámetro elegido (o seleccionado en el plano) que pasa a tener un valor nuevo.</summary>
+public sealed class ParamEdit
 {
 	public string Name;
 	public ParamScope Scope;
 	public string Value;
 }
 
-internal sealed class YesNoEdit
+public sealed class YesNoEdit
 {
 	public string Name;
 	public ParamScope Scope;
 	public bool Value;
 }
 
-/// <summary>Todo lo que el usuario eligió en el formulario.</summary>
+/// <summary>Todo lo que el usuario eligió en el asistente.</summary>
 internal sealed class AsBuiltSettings
 {
 	public List<ElementId> SheetIds = new List<ElementId>();
@@ -149,29 +154,25 @@ internal sealed class AsBuiltSettings
 	public Replacement RevNumber;
 	public Replacement RevDate;
 	public Replacement RevDescription;
-	public bool ReplaceInParameters = true;
-	public RevisionMode RevisionMode = RevisionMode.ModificarCoincidente;
-	public bool RevisionIssued;
 	public List<ParamEdit> Edits = new List<ParamEdit>();
 
-	// Texto AS-BUILT
+	// Etiqueta AS-BUILT
 	public bool PlaceText = true;
 	public string Text = "AS-BUILT";
 	public TextStyleSettings Style = new TextStyleSettings();
 	public TextAnchor Anchor = TextAnchor.Libre;
 
-	/// <summary>Libre: esquina superior izquierda del texto medida desde la esquina inferior izquierda del membrete.
-	/// Esquinas: margen hacia dentro.</summary>
-	public double XMm = 15;
-	public double YMm = 15;
+	/// <summary>Libre: esquina superior izquierda del texto medida desde la esquina inferior izquierda del membrete.</summary>
+	public double XMm;
+	public double YMm;
 	public bool ReplaceExistingText = true;
 
 	// Ocultar
+	public bool HideClouds = true;
+	public bool HideCloudTags = true;
+	public bool HideTables;
+	public string TableCriterion = string.Empty;
 	public List<YesNoEdit> YesNo = new List<YesNoEdit>();
-	public List<ElementId> HideSubcategories = new List<ElementId>();
-	public bool HideCloudsByRevision = true;
-	public bool HideCloudsInViews = true;
-	public bool RemoveOtherRevisions;
 
 	public IEnumerable<Replacement> Replacements()
 	{
@@ -192,12 +193,27 @@ internal sealed class AsBuiltSettings
 	}
 }
 
+/// <summary>Tabla colocada en la hoja (incluida la tabla de revisiones del membrete).</summary>
+internal sealed class SheetTable
+{
+	public string Name;
+	public bool IsTitleBlockRevision;
+	public double MinX, MinY, MaxX, MaxY;
+}
+
+/// <summary>Zona de la hoja donde se ve el valor de un parámetro (detectada comparando imágenes).</summary>
+internal sealed class ParamLocation
+{
+	public ParamInfo Param;
+	public double MinX, MinY, MaxX, MaxY;
+}
+
 /// <summary>Resultado de la vista previa (calca): imagen de la hoja y cómo pasar de coordenadas de hoja a píxeles.</summary>
 internal sealed class PreviewResult
 {
 	public Bitmap Image;
 
-	/// <summary>true: la imagen ya tiene los cambios aplicados (se aplicaron y se deshicieron). false: hoja actual + dibujo aproximado.</summary>
+	/// <summary>true: la imagen ya tiene los cambios aplicados (se aplicaron y se deshicieron).</summary>
 	public bool Real;
 
 	public string Message;
@@ -208,11 +224,37 @@ internal sealed class PreviewResult
 	/// <summary>Esquina inferior izquierda del membrete (pies): origen de la posición libre.</summary>
 	public double TbMinX, TbMinY;
 
-	/// <summary>Punto de inserción del texto (pies) y alineación usada.</summary>
+	/// <summary>Punto de inserción del texto (pies).</summary>
 	public double AnchorX, AnchorY;
-	public TextAnchor Anchor;
 
 	/// <summary>Caja del texto AS-BUILT creado (pies), si la vista previa es real.</summary>
 	public bool HasTextBox;
 	public double TextMinX, TextMinY, TextMaxX, TextMaxY;
+
+	public List<SheetTable> Tables = new List<SheetTable>();
+}
+
+/// <summary>Configuración guardable (importar / exportar / plantilla). Solo valores, nada propio de un modelo.</summary>
+public sealed class AsBuiltTemplate
+{
+	public string NewRevNumber = "AB";
+	public string NewRevDate = "09/02/2027";
+	public string NewRevDescription = "As Built";
+	public bool UseRevNumber = true;
+	public bool UseRevDate = true;
+	public bool UseRevDescription = true;
+	public List<ParamEdit> Edits = new List<ParamEdit>();
+
+	public bool PlaceText = true;
+	public string Text = "AS-BUILT";
+	public TextStyleSettings Style = new TextStyleSettings();
+	public bool HasPosition;
+	public double XMm;
+	public double YMm;
+	public bool ReplaceExistingText = true;
+
+	public bool HideClouds = true;
+	public bool HideCloudTags = true;
+	public bool HideTables;
+	public string TableCriterion = string.Empty;
 }

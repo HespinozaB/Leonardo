@@ -1,25 +1,48 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
 namespace RevitAsBuilt.UI;
 
+/// <summary>Recuadro dibujado sobre la hoja (zona de un parámetro, una tabla…). Rect en píxeles de la imagen.</summary>
+internal sealed class Overlay
+{
+	public RectangleF Rect;
+	public string Label;
+	public Color Color = Color.DodgerBlue;
+	public bool Filled;
+	public object Tag;
+}
+
 /// <summary>
-/// Visor de imagen con zoom (rueda), desplazamiento (arrastrar el fondo) y doble clic para ajustar. Si hay un
-/// <see cref="Marker"/> (el texto AS-BUILT), se puede arrastrar para moverlo: al soltar se avisa con <see cref="MarkerMoved"/>.
+/// Visor de la hoja: rueda = zoom, arrastrar el fondo = mover, doble clic = ajustar.
+/// Además: la etiqueta (<see cref="Marker"/>) se arrastra para moverla y desde su esquina para cambiar su tamaño;
+/// en <see cref="SelectMode"/> se dibuja un recuadro de selección; un clic sobre un <see cref="Overlay"/> lo elige.
 /// </summary>
 internal sealed class ZoomPanel : Panel
 {
+	private const float Grip = 10f;
+
+	private enum Drag
+	{
+		None,
+		Pan,
+		Move,
+		Resize,
+		Select
+	}
+
 	private Image _image;
 	private float _scale = 1f;
 	private PointF _offset;
+	private Drag _drag;
 	private Point _dragStart;
 	private PointF _offsetStart;
-	private bool _dragging;
-	private bool _draggingMarker;
-	private PointF _markerGrab;
+	private PointF _grab;
 	private RectangleF _markerNow;
+	private RectangleF _selection;
 	private Bitmap _snippet;
 	private RectangleF? _marker;
 
@@ -33,7 +56,12 @@ internal sealed class ZoomPanel : Panel
 
 	public string EmptyText { get; set; } = string.Empty;
 
-	/// <summary>Rectángulo del texto en píxeles de la imagen (null: no hay nada que mover).</summary>
+	public List<Overlay> Overlays { get; } = new List<Overlay>();
+
+	/// <summary>Con el botón izquierdo se dibuja un recuadro de selección en lugar de mover la hoja.</summary>
+	public bool SelectMode { get; set; }
+
+	/// <summary>Rectángulo de la etiqueta en píxeles de la imagen (null: no hay etiqueta que mover).</summary>
 	public RectangleF? Marker
 	{
 		get => _marker;
@@ -44,8 +72,17 @@ internal sealed class ZoomPanel : Panel
 		}
 	}
 
-	/// <summary>El usuario soltó el texto: nuevo rectángulo en píxeles de la imagen.</summary>
+	/// <summary>La etiqueta se soltó en otro sitio (nuevo rectángulo en píxeles de la imagen).</summary>
 	public event Action<RectangleF> MarkerMoved;
+
+	/// <summary>La etiqueta se agrandó o achicó desde su esquina (factor de escala).</summary>
+	public event Action<float> MarkerResized;
+
+	/// <summary>Se dibujó un recuadro de selección (píxeles de la imagen).</summary>
+	public event Action<RectangleF> AreaSelected;
+
+	/// <summary>Clic sobre un recuadro.</summary>
+	public event Action<Overlay> OverlayClicked;
 
 	public Image Image
 	{
@@ -101,33 +138,78 @@ internal sealed class ZoomPanel : Panel
 	protected override void OnPaint(PaintEventArgs e)
 	{
 		base.OnPaint(e);
+		Graphics g = e.Graphics;
 		if (_image == null)
 		{
-			TextRenderer.DrawText(e.Graphics, EmptyText, Font, ClientRectangle, Color.Gainsboro,
+			TextRenderer.DrawText(g, EmptyText, Font, ClientRectangle, Color.Gainsboro,
 				TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
 			return;
 		}
 
-		e.Graphics.InterpolationMode = _scale < 1 ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
-		e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
-		e.Graphics.DrawImage(_image, _offset.X, _offset.Y, _image.Width * _scale, _image.Height * _scale);
+		g.InterpolationMode = _scale < 1 ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
+		g.PixelOffsetMode = PixelOffsetMode.Half;
+		g.DrawImage(_image, _offset.X, _offset.Y, _image.Width * _scale, _image.Height * _scale);
+		g.SmoothingMode = SmoothingMode.AntiAlias;
+
+		foreach (Overlay o in Overlays)
+		{
+			RectangleF r = ToScreen(o.Rect);
+			if (o.Filled)
+			{
+				using var fill = new SolidBrush(Color.FromArgb(60, o.Color));
+				g.FillRectangle(fill, r);
+			}
+
+			using (var pen = new Pen(o.Color, o.Filled ? 2f : 1.5f))
+			{
+				g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
+			}
+
+			if (!string.IsNullOrEmpty(o.Label))
+			{
+				SizeF size = g.MeasureString(o.Label, Font);
+				var tag = new RectangleF(r.X, r.Y - size.Height - 1, size.Width + 4, size.Height);
+				using var back = new SolidBrush(o.Color);
+				g.FillRectangle(back, tag);
+				g.DrawString(o.Label, Font, Brushes.White, tag.X + 2, tag.Y);
+			}
+		}
 
 		if (_marker is RectangleF marker)
 		{
-			RectangleF screen = ToScreen(_draggingMarker ? _markerNow : marker);
-			if (_draggingMarker && _snippet != null)
+			bool active = _drag == Drag.Move || _drag == Drag.Resize;
+			RectangleF screen = ToScreen(active ? _markerNow : marker);
+			if (active && _snippet != null)
 			{
-				e.Graphics.FillRectangle(Brushes.White, screen);
-				e.Graphics.DrawImage(_snippet, screen);
+				g.FillRectangle(Brushes.White, screen);
+				g.DrawImage(_snippet, screen);
 			}
 
-			screen.Inflate(4, 4);
-			using var pen = new Pen(Color.DeepPink, 2f) { DashStyle = DashStyle.Dash };
-			e.Graphics.DrawRectangle(pen, screen.X, screen.Y, screen.Width, screen.Height);
-			if (!_draggingMarker)
+			RectangleF frame = screen;
+			frame.Inflate(4, 4);
+			using (var pen = new Pen(Color.DeepPink, 2f) { DashStyle = DashStyle.Dash })
 			{
-				TextRenderer.DrawText(e.Graphics, "arrastra para mover", Font, new Point((int)screen.X, (int)screen.Bottom + 2), Color.DeepPink);
+				g.DrawRectangle(pen, frame.X, frame.Y, frame.Width, frame.Height);
 			}
+
+			using (var handle = new SolidBrush(Color.DeepPink))
+			{
+				g.FillRectangle(handle, frame.Right - Grip / 2, frame.Bottom - Grip / 2, Grip, Grip);
+			}
+
+			if (!active)
+			{
+				TextRenderer.DrawText(g, "arrastra · esquina = tamaño", Font, new Point((int)frame.X, (int)frame.Bottom + 4), Color.DeepPink);
+			}
+		}
+
+		if (_drag == Drag.Select)
+		{
+			RectangleF r = ToScreen(_selection);
+			using var fill = new SolidBrush(Color.FromArgb(40, Color.Orange));
+			using var pen = new Pen(Color.Orange, 2f) { DashStyle = DashStyle.Dash };
+			g.FillRectangle(fill, r);
+			g.DrawRectangle(pen, r.X, r.Y, r.Width, r.Height);
 		}
 	}
 
@@ -136,25 +218,47 @@ internal sealed class ZoomPanel : Panel
 
 	private PointF ToImage(Point p) => new PointF((p.X - _offset.X) / _scale, (p.Y - _offset.Y) / _scale);
 
-	private bool OverMarker(Point p)
+	private RectangleF MarkerFrame()
 	{
-		if (!(_marker is RectangleF m))
+		RectangleF frame = ToScreen(_marker.Value);
+		frame.Inflate(4, 4);
+		return frame;
+	}
+
+	private bool OverHandle(Point p)
+	{
+		if (_marker == null)
 		{
 			return false;
 		}
 
-		RectangleF screen = ToScreen(m);
-		screen.Inflate(8, 8);
-		return screen.Contains(p);
+		RectangleF f = MarkerFrame();
+		return new RectangleF(f.Right - Grip, f.Bottom - Grip, Grip * 2, Grip * 2).Contains(p);
 	}
 
-	protected override void OnResize(EventArgs eventargs)
+	private bool OverMarker(Point p)
 	{
-		base.OnResize(eventargs);
-		if (_image != null && _scale <= 0)
+		if (_marker == null)
 		{
-			FitToView();
+			return false;
 		}
+
+		RectangleF f = MarkerFrame();
+		f.Inflate(4, 4);
+		return f.Contains(p);
+	}
+
+	private Overlay OverlayAt(Point p)
+	{
+		for (int i = Overlays.Count - 1; i >= 0; i--)
+		{
+			if (ToScreen(Overlays[i].Rect).Contains(p))
+			{
+				return Overlays[i];
+			}
+		}
+
+		return null;
 	}
 
 	protected override void OnMouseEnter(EventArgs e)
@@ -182,52 +286,130 @@ internal sealed class ZoomPanel : Panel
 	protected override void OnMouseDown(MouseEventArgs e)
 	{
 		base.OnMouseDown(e);
-		if (e.Button == MouseButtons.Left && _image != null && OverMarker(e.Location) && _marker is RectangleF m)
+		if (_image == null)
 		{
-			_draggingMarker = true;
+			return;
+		}
+
+		_dragStart = e.Location;
+		_offsetStart = _offset;
+		if (e.Button != MouseButtons.Left)
+		{
+			_drag = Drag.Pan;
+			return;
+		}
+
+		if (_marker is RectangleF m && (OverHandle(e.Location) || OverMarker(e.Location)))
+		{
+			_drag = OverHandle(e.Location) ? Drag.Resize : Drag.Move;
 			_markerNow = m;
 			PointF p = ToImage(e.Location);
-			_markerGrab = new PointF(p.X - m.X, p.Y - m.Y);
+			_grab = new PointF(p.X - m.X, p.Y - m.Y);
 			_snippet?.Dispose();
 			_snippet = Crop(m);
 			return;
 		}
 
-		_dragging = true;
-		_dragStart = e.Location;
-		_offsetStart = _offset;
+		if (SelectMode)
+		{
+			_drag = Drag.Select;
+			PointF p = ToImage(e.Location);
+			_selection = new RectangleF(p, SizeF.Empty);
+			return;
+		}
+
+		_drag = Drag.Pan;
 	}
 
 	protected override void OnMouseMove(MouseEventArgs e)
 	{
 		base.OnMouseMove(e);
-		if (_draggingMarker)
+		PointF p = ToImage(e.Location);
+		switch (_drag)
 		{
-			PointF p = ToImage(e.Location);
-			_markerNow = new RectangleF(p.X - _markerGrab.X, p.Y - _markerGrab.Y, _markerNow.Width, _markerNow.Height);
-			Invalidate();
-			return;
+			case Drag.Move:
+				_markerNow = new RectangleF(p.X - _grab.X, p.Y - _grab.Y, _markerNow.Width, _markerNow.Height);
+				Invalidate();
+				return;
+			case Drag.Resize:
+				// Se escala proporcionalmente (el texto mantiene su forma).
+				RectangleF m = _marker.Value;
+				float k = Math.Max(0.15f, Math.Max((p.X - m.X) / Math.Max(1, m.Width), (p.Y - m.Y) / Math.Max(1, m.Height)));
+				_markerNow = new RectangleF(m.X, m.Y, m.Width * k, m.Height * k);
+				Invalidate();
+				return;
+			case Drag.Select:
+				PointF start = ToImage(_dragStart);
+				_selection = RectangleF.FromLTRB(Math.Min(start.X, p.X), Math.Min(start.Y, p.Y), Math.Max(start.X, p.X), Math.Max(start.Y, p.Y));
+				Invalidate();
+				return;
+			case Drag.Pan:
+				_offset = new PointF(_offsetStart.X + e.X - _dragStart.X, _offsetStart.Y + e.Y - _dragStart.Y);
+				Invalidate();
+				return;
 		}
 
-		Cursor = OverMarker(e.Location) ? Cursors.SizeAll : Cursors.Hand;
-		if (_dragging)
-		{
-			_offset = new PointF(_offsetStart.X + e.X - _dragStart.X, _offsetStart.Y + e.Y - _dragStart.Y);
-			Invalidate();
-		}
+		Cursor = OverHandle(e.Location) ? Cursors.SizeNWSE
+			: OverMarker(e.Location) ? Cursors.SizeAll
+			: SelectMode ? Cursors.Cross
+			: OverlayAt(e.Location) != null && OverlayClicked != null ? Cursors.Hand
+			: Cursors.Default;
 	}
 
 	protected override void OnMouseUp(MouseEventArgs e)
 	{
 		base.OnMouseUp(e);
-		_dragging = false;
-		if (_draggingMarker)
+		Drag drag = _drag;
+		_drag = Drag.None;
+		bool click = Math.Abs(e.X - _dragStart.X) < 4 && Math.Abs(e.Y - _dragStart.Y) < 4;
+		switch (drag)
 		{
-			_draggingMarker = false;
-			_marker = _markerNow;
-			Invalidate();
-			MarkerMoved?.Invoke(_markerNow);
+			case Drag.Move:
+				if (!click)
+				{
+					_marker = _markerNow;
+					MarkerMoved?.Invoke(_markerNow);
+				}
+
+				break;
+			case Drag.Resize:
+				if (!click && _marker is RectangleF before)
+				{
+					float k = _markerNow.Height / Math.Max(1f, before.Height);
+					_marker = _markerNow;
+					MarkerResized?.Invoke(k);
+				}
+
+				break;
+			case Drag.Select:
+				if (click)
+				{
+					Overlay hit = OverlayAt(e.Location);
+					if (hit != null)
+					{
+						OverlayClicked?.Invoke(hit);
+					}
+				}
+				else
+				{
+					AreaSelected?.Invoke(_selection);
+				}
+
+				break;
+			case Drag.Pan:
+				if (click)
+				{
+					Overlay hit = OverlayAt(e.Location);
+					if (hit != null)
+					{
+						OverlayClicked?.Invoke(hit);
+					}
+				}
+
+				break;
 		}
+
+		Invalidate();
 	}
 
 	private Bitmap Crop(RectangleF r)
