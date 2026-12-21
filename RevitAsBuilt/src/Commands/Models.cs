@@ -63,14 +63,6 @@ internal sealed class ParamInfo
 	}
 }
 
-internal sealed class NamedId
-{
-	public ElementId Id;
-	public string Name;
-
-	public override string ToString() => Name;
-}
-
 /// <summary>Lo que el asistente necesita saber del modelo (se lee una vez al abrir).</summary>
 internal sealed class ModelInfo
 {
@@ -79,7 +71,6 @@ internal sealed class ModelInfo
 	public ElementId ActiveSheetId = ElementId.InvalidElementId;
 	public List<ParamInfo> Params = new List<ParamInfo>();
 	public List<ParamInfo> YesNoParams = new List<ParamInfo>();
-	public List<NamedId> Arrowheads = new List<NamedId>();
 
 	/// <summary>Valores que ya existen en el modelo, para elegir el "valor actual" de cada campo de revisión.</summary>
 	public SortedSet<string> RevNumbers = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);

@@ -6,6 +6,13 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
+## Novedades 1.4 (velocidad con muchos planos)
+* Las posiciones del membrete y las tablas a ocultar se calculan **antes** de cambiar nada. Antes se medía cada hoja después de modificarla, lo que obligaba a Revit a regenerar el modelo una vez por plano (el tiempo crecía muchísimo con varios planos).
+* Etiquetas y tablas se buscan solo en las hojas marcadas (filtro por hoja propietaria), y las etiquetas anteriores se borran de una sola vez.
+* Las puntas de flecha se leen del modelo solo al abrir su lista.
+* Al abrir solo se lee la revisión vigente de cada hoja.
+* Mientras aplica, abajo se ve en qué fase va, y el resumen final incluye los **tiempos** de cada fase.
+
 ## Novedades 1.3
 * **Más rápido con muchos planos**: los membretes, tablas y textos se buscan una sola vez en todo el modelo (antes se recorría cada hoja varias veces, lo que en modelos grandes tardaba muchísimo). Si una hoja falla, las demás se aplican igual y el resumen lo indica.
 * **Seleccionar en el plano** usa pocas exportaciones (búsqueda binaria): 30 parámetros → 6 exportaciones en lugar de 30.

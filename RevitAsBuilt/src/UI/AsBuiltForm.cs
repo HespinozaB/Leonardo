@@ -28,7 +28,8 @@ internal sealed class RevitActions
 {
 	public Func<AsBuiltSettings, ElementId, PreviewResult> Preview;
 	public Func<ElementId, IList<ParamInfo>, Action<int, int>, List<ParamLocation>> Locate;
-	public Func<AsBuiltSettings, List<string>> Apply;
+	public Func<AsBuiltSettings, Action<string>, List<string>> Apply;
+	public Func<List<string>> Arrowheads;
 }
 
 /// <summary>
@@ -678,13 +679,29 @@ internal sealed class AsBuiltForm : Form
 		AddRow(grid, "Borde", _border, "Fondo", _background);
 		AddRow(grid, "Grosor línea", _lineWeight, "Desfase (mm)", _leaderOffset);
 		_arrow.DropDownStyle = ComboBoxStyle.DropDown;
-		_arrow.Items.AddRange(_info.Arrowheads.Select(a => (object)a.Name).ToArray());
+		_arrow.DropDown += (s, e) => LoadArrowheads();
 		AddRow(grid, "Flecha", _arrow, "Tabulación (mm)", _tab);
 		AddRow(grid, "Tipo de texto", _typeName, null, null);
 
 		page.Controls.Add(grid);
 		page.Controls.Add(Title("Etiqueta AS-BUILT"));
 		return page;
+	}
+
+	private bool _arrowsLoaded;
+
+	/// <summary>Las puntas de flecha se leen del modelo solo cuando se abre la lista.</summary>
+	private void LoadArrowheads()
+	{
+		if (_arrowsLoaded || _revit.Arrowheads == null)
+		{
+			return;
+		}
+
+		_arrowsLoaded = true;
+		string current = _arrow.Text;
+		_arrow.Items.AddRange(_revit.Arrowheads().Cast<object>().ToArray());
+		_arrow.Text = current;
 	}
 
 	private void LoadStyle(TextStyleSettings s)
@@ -933,7 +950,12 @@ internal sealed class AsBuiltForm : Form
 		Cursor = Cursors.WaitCursor;
 		try
 		{
-			List<string> report = _revit.Apply(s);
+			_apply.Enabled = _applyClose.Enabled = false;
+			List<string> report = _revit.Apply(s, text =>
+			{
+				_status.Text = text;
+				_status.Refresh();
+			});
 			Applied = true;
 
 			// El modelo cambió: las vistas previas y ubicaciones guardadas ya no sirven.
@@ -960,6 +982,8 @@ internal sealed class AsBuiltForm : Form
 		finally
 		{
 			Cursor = Cursors.Default;
+			_apply.Enabled = _applyClose.Enabled = true;
+			UpdateStatus();
 		}
 	}
 

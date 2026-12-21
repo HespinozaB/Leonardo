@@ -61,10 +61,8 @@ internal static class ModelReader
 				RevDate = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION_DATE)?.AsString(),
 				RevDescription = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION_DESCRIPTION)?.AsString()
 			});
-			foreach (ElementId revId in sheet.GetAllRevisionIds())
-			{
-				AddValue(info.RevNumbers, sheet.GetRevisionNumberOnSheet(revId));
-			}
+			// Solo la revisión vigente (consultar todas las revisiones de cada hoja es lento en modelos grandes).
+			AddValue(info.RevNumbers, info.Sheets[info.Sheets.Count - 1].RevNumber);
 
 			var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			Collect(sheet, ParamScope.Hoja, parameters, sheetNames, null);
@@ -83,10 +81,7 @@ internal static class ModelReader
 			(p.IsYesNo ? info.YesNoParams : info.Params).Add(p);
 		}
 
-		info.Arrowheads = GetArrowheads(doc)
-			.Select(t => new NamedId { Id = t.Id, Name = t.Name })
-			.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase)
-			.ToList();
+		// Las puntas de flecha se cargan al entrar al paso Etiqueta (recorrer todos los tipos es lento).
 
 		foreach (ElementId id in Revision.GetAllRevisionIds(doc))
 		{
@@ -144,11 +139,22 @@ internal static class ModelReader
 		}
 	}
 
-	/// <summary>Elementos de una clase agrupados por la hoja (vista) que los contiene, en un solo recorrido.</summary>
-	public static Dictionary<ElementId, List<T>> ByOwnerView<T>(Document doc) where T : Element
+	/// <summary>
+	/// Elementos de una clase que están en las hojas indicadas, agrupados por hoja, en un solo recorrido. Se filtra por
+	/// "vista propietaria" (rápido) y no con un colector por vista (lento: calcula la visibilidad de cada hoja).
+	/// </summary>
+	public static Dictionary<ElementId, List<T>> ByOwnerView<T>(Document doc, ICollection<ElementId> sheetIds) where T : Element
 	{
 		var map = new Dictionary<ElementId, List<T>>();
-		foreach (T e in new FilteredElementCollector(doc).OfClass(typeof(T)).WhereElementIsNotElementType().Cast<T>())
+		if (sheetIds.Count == 0)
+		{
+			return map;
+		}
+
+		ElementFilter owner = sheetIds.Count == 1
+			? new ElementOwnerViewFilter(sheetIds.First())
+			: new LogicalOrFilter(sheetIds.Select(id => (ElementFilter)new ElementOwnerViewFilter(id)).ToList());
+		foreach (T e in new FilteredElementCollector(doc).OfClass(typeof(T)).WherePasses(owner).Cast<T>())
 		{
 			if (!map.TryGetValue(e.OwnerViewId, out List<T> list))
 			{
@@ -161,12 +167,23 @@ internal static class ModelReader
 		return map;
 	}
 
+	private static Document _arrowDoc;
+	private static List<ElementType> _arrows;
+
+	/// <summary>Puntas de flecha del modelo (se buscan una sola vez: recorrer todos los tipos es lento).</summary>
 	public static IEnumerable<ElementType> GetArrowheads(Document doc)
 	{
-		return new FilteredElementCollector(doc)
-			.OfClass(typeof(ElementType))
-			.Cast<ElementType>()
-			.Where(t => t.get_Parameter(BuiltInParameter.ARROW_TYPE) != null);
+		if (_arrows == null || !ReferenceEquals(_arrowDoc, doc))
+		{
+			_arrowDoc = doc;
+			_arrows = new FilteredElementCollector(doc)
+				.OfClass(typeof(ElementType))
+				.Cast<ElementType>()
+				.Where(t => t.get_Parameter(BuiltInParameter.ARROW_TYPE) != null)
+				.ToList();
+		}
+
+		return _arrows.Where(a => a.IsValidObject);
 	}
 
 	public static TextNoteType FindTextType(Document doc, string name)

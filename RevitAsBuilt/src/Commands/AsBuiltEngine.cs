@@ -22,39 +22,73 @@ internal static class AsBuiltEngine
 	private const string SequencePrefix = "EMASY As-Built ";
 
 	/// <summary>Aplica todo en una sola transacción (Ctrl+Z lo deshace). Devuelve el resumen.</summary>
-	public static List<string> Apply(Document doc, AsBuiltSettings s, out BoundingBoxXYZ firstTextBox)
+	public static List<string> Apply(Document doc, AsBuiltSettings s, out BoundingBoxXYZ firstTextBox, Action<string> progress = null)
 	{
 		var report = new List<string>();
 		firstTextBox = null;
 		var createdNotes = new List<TextNote>();
+		var clock = System.Diagnostics.Stopwatch.StartNew();
+		var times = new List<string>();
+		void Lap(string name)
+		{
+			times.Add($"{name} {clock.Elapsed.TotalSeconds:0.0}s");
+			clock.Restart();
+		}
 
+		void Step(string text) => progress?.Invoke(text);
+
+		List<ViewSheet> sheets = s.SheetIds.Select(id => doc.GetElement(id)).OfType<ViewSheet>().ToList();
+
+		// Todo lo que necesita "medir" la hoja se calcula ANTES de cambiar nada: medir después de un cambio obliga a
+		// Revit a regenerar el modelo, y hacerlo hoja por hoja era lo que volvía lento el proceso con muchos planos.
+		var anchors = new Dictionary<ElementId, (XYZ Point, HorizontalTextAlignment H, VerticalTextAlignment V)>();
+		Step($"Midiendo {sheets.Count} hoja(s)…");
+		if (s.PlaceText)
+		{
+			foreach (ViewSheet sheet in sheets)
+			{
+				GetAnchor(doc, sheet, s, out XYZ point, out HorizontalTextAlignment h, out VerticalTextAlignment v);
+				anchors[sheet.Id] = (point, h, v);
+			}
+		}
+
+		TablePlan tables = PlanTables(doc, s, sheets);
+		Lap("medir");
 		using (var t = new Transaction(doc, "EMASY: Membrete As-Built"))
 		{
 			FailureHandlingOptions options = t.GetFailureHandlingOptions();
 			options.SetFailuresPreprocessor(new SilentWarnings());
+			options.SetForcedModalHandling(false);
 			t.SetFailureHandlingOptions(options);
 			t.Start();
 
-			List<ViewSheet> sheets = s.SheetIds.Select(id => doc.GetElement(id)).OfType<ViewSheet>().ToList();
-
 			// La revisión se procesa antes que los parámetros: se busca por el número que la hoja muestra ahora (R01).
+			Step("Revisiones…");
 			ApplyRevisions(doc, s, sheets, report);
+			Lap("revisiones");
+			Step($"Parámetros del membrete en {sheets.Count} hoja(s)…");
 			ApplyParameters(doc, s, sheets, report);
+			Lap("parámetros");
+			Step("Ocultando elementos…");
 			ApplyYesNo(doc, s, sheets, report);
 			ApplyClouds(doc, s, sheets, report);
-			if (s.HideTables)
-			{
-				ApplyTables(doc, s, sheets, report);
-			}
+			ApplyTables(doc, s, tables, report);
 
+			Lap("ocultar");
+			Step("Colocando la etiqueta…");
 			if (s.PlaceText && !string.IsNullOrWhiteSpace(s.Text))
 			{
 				TextNoteType type = EnsureTextType(doc, s.Style, report);
-				createdNotes = PlaceText(doc, s, sheets, type, report);
+				createdNotes = PlaceText(doc, s, sheets, type, anchors, report);
 			}
 
+			Lap("etiqueta");
+			Step("Guardando y regenerando el modelo…");
 			t.Commit();
+			Lap("guardar");
 		}
+
+		report.Add("Tiempos: " + string.Join(" · ", times));
 
 		if (createdNotes.Count > 0 && createdNotes[0].IsValidObject)
 		{
@@ -410,10 +444,10 @@ internal static class AsBuiltEngine
 
 	/// <summary>Tablas de la hoja (también la tabla de revisiones del membrete).</summary>
 	public static List<(ScheduleSheetInstance Instance, SheetTable Info)> GetTables(Document doc, ViewSheet sheet,
-		Dictionary<ElementId, List<ScheduleSheetInstance>> index = null)
+		Dictionary<ElementId, List<ScheduleSheetInstance>> index = null, bool measure = true)
 	{
 		var list = new List<(ScheduleSheetInstance, SheetTable)>();
-		index ??= ModelReader.ByOwnerView<ScheduleSheetInstance>(doc);
+		index ??= ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, new[] { sheet.Id });
 		if (!index.TryGetValue(sheet.Id, out List<ScheduleSheetInstance> instances))
 		{
 			return list;
@@ -421,8 +455,9 @@ internal static class AsBuiltEngine
 
 		foreach (ScheduleSheetInstance inst in instances)
 		{
-			BoundingBoxXYZ box = inst.get_BoundingBox(sheet);
-			if (box == null)
+			// Medir solo para la vista previa: al aplicar no hace falta y obligaría a regenerar.
+			BoundingBoxXYZ box = measure ? inst.get_BoundingBox(sheet) : null;
+			if (measure && box == null)
 			{
 				continue;
 			}
@@ -437,10 +472,10 @@ internal static class AsBuiltEngine
 			{
 				Name = name ?? "(tabla)",
 				IsTitleBlockRevision = inst.IsTitleblockRevisionSchedule,
-				MinX = box.Min.X,
-				MinY = box.Min.Y,
-				MaxX = box.Max.X,
-				MaxY = box.Max.Y
+				MinX = box?.Min.X ?? 0,
+				MinY = box?.Min.Y ?? 0,
+				MaxX = box?.Max.X ?? 0,
+				MaxY = box?.Max.Y ?? 0
 			}));
 		}
 
@@ -450,54 +485,76 @@ internal static class AsBuiltEngine
 	public static bool MatchesCriterion(string tableName, string criterion) =>
 		!string.IsNullOrWhiteSpace(criterion) && Normalize(tableName).Contains(Normalize(criterion));
 
-	/// <summary>
-	/// Oculta en las hojas las tablas cuyo nombre contiene el criterio. La tabla de revisiones que vive dentro del membrete
-	/// no se puede ocultar sola: se vacía (sin título, encabezados ni filas), lo que afecta a todas las hojas con ese membrete.
-	/// </summary>
-	private static void ApplyTables(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
+	/// <summary>Qué hacer con las tablas: se decide antes de cambiar nada (consultar después obligaría a regenerar).</summary>
+	private sealed class TablePlan
 	{
-		if (string.IsNullOrWhiteSpace(s.TableCriterion))
+		public readonly Dictionary<ElementId, List<ElementId>> Hide = new Dictionary<ElementId, List<ElementId>>();
+		public readonly HashSet<ElementId> Empty = new HashSet<ElementId>();
+		public readonly HashSet<string> Names = new HashSet<string>();
+	}
+
+	private static TablePlan PlanTables(Document doc, AsBuiltSettings s, List<ViewSheet> sheets)
+	{
+		var plan = new TablePlan();
+		if (!s.HideTables || string.IsNullOrWhiteSpace(s.TableCriterion))
 		{
-			return;
+			return plan;
 		}
 
-		int hidden = 0;
-		var emptied = new HashSet<ElementId>();
-		var failed = new HashSet<string>();
-		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc);
+		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, s.SheetIds);
 		foreach (ViewSheet sheet in sheets)
 		{
-			var toHide = new List<ElementId>();
-			foreach ((ScheduleSheetInstance inst, SheetTable info) in GetTables(doc, sheet, index))
+			foreach ((ScheduleSheetInstance inst, SheetTable info) in GetTables(doc, sheet, index, measure: false))
 			{
 				if (!MatchesCriterion(info.Name, s.TableCriterion))
 				{
 					continue;
 				}
 
+				plan.Names.Add(info.Name);
 				if (inst.CanBeHidden(sheet))
 				{
-					toHide.Add(inst.Id);
-				}
-				else if (doc.GetElement(inst.ScheduleId) is ViewSchedule schedule && (emptied.Contains(schedule.Id) || EmptySchedule(schedule)))
-				{
-					emptied.Add(schedule.Id);
+					if (!plan.Hide.TryGetValue(sheet.Id, out List<ElementId> ids))
+					{
+						plan.Hide[sheet.Id] = ids = new List<ElementId>();
+					}
+
+					ids.Add(inst.Id);
 				}
 				else
 				{
-					failed.Add(info.Name);
+					plan.Empty.Add(inst.ScheduleId);
 				}
-			}
-
-			if (toHide.Count > 0)
-			{
-				sheet.HideElements(toHide);
-				hidden += toHide.Count;
 			}
 		}
 
-		report.Add($"Tablas con \"{s.TableCriterion}\" ocultas: {hidden}" + (emptied.Count > 0 ? $", vaciadas (tabla del membrete): {emptied.Count}" : string.Empty) + "." +
-			(failed.Count > 0 ? " No se pudieron ocultar: " + string.Join(", ", failed) + "." : string.Empty));
+		return plan;
+	}
+
+	/// <summary>
+	/// Oculta en las hojas las tablas cuyo nombre contiene el criterio. La tabla de revisiones que vive dentro del membrete
+	/// no se puede ocultar sola: se vacía (sin título, encabezados ni filas), lo que afecta a todas las hojas con ese membrete.
+	/// </summary>
+	private static void ApplyTables(Document doc, AsBuiltSettings s, TablePlan plan, List<string> report)
+	{
+		if (!s.HideTables || string.IsNullOrWhiteSpace(s.TableCriterion))
+		{
+			return;
+		}
+
+		int hidden = 0;
+		foreach (KeyValuePair<ElementId, List<ElementId>> entry in plan.Hide)
+		{
+			if (doc.GetElement(entry.Key) is ViewSheet sheet)
+			{
+				sheet.HideElements(entry.Value);
+				hidden += entry.Value.Count;
+			}
+		}
+
+		int emptied = plan.Empty.Count(id => doc.GetElement(id) is ViewSchedule schedule && EmptySchedule(schedule));
+		report.Add($"Tablas con \"{s.TableCriterion}\" ocultas: {hidden}" + (emptied > 0 ? $", vaciadas (tabla del membrete): {emptied}" : string.Empty) +
+			(plan.Names.Count == 0 ? " (ninguna coincide)." : "."));
 	}
 
 	/// <summary>Deja la tabla sin título, encabezados, líneas ni filas (un filtro que no cumple ninguna fila).</summary>
@@ -549,7 +606,9 @@ internal static class AsBuiltEngine
 		Set(type, BuiltInParameter.TEXT_BACKGROUND, st.Transparent ? 1 : 0);
 		Set(type, BuiltInParameter.TEXT_BOX_VISIBILITY, st.ShowBorder ? 1 : 0);
 		Set(type, BuiltInParameter.LEADER_OFFSET_SHEET, st.LeaderOffsetMm * MmToFeet);
-		if (!string.IsNullOrWhiteSpace(st.ArrowheadName))
+		Parameter arrowParam = type.get_Parameter(BuiltInParameter.LEADER_ARROWHEAD);
+		string currentArrow = arrowParam == null ? null : (doc.GetElement(arrowParam.AsElementId()) as ElementType)?.Name;
+		if (!string.IsNullOrWhiteSpace(st.ArrowheadName) && !string.Equals(currentArrow, st.ArrowheadName, StringComparison.OrdinalIgnoreCase))
 		{
 			ElementType arrow = ModelReader.GetArrowheads(doc).FirstOrDefault(a => string.Equals(a.Name, st.ArrowheadName, StringComparison.OrdinalIgnoreCase));
 			if (arrow != null)
@@ -592,27 +651,32 @@ internal static class AsBuiltEngine
 		}
 	}
 
-	private static List<TextNote> PlaceText(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, TextNoteType type, List<string> report)
+	private static List<TextNote> PlaceText(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, TextNoteType type,
+		Dictionary<ElementId, (XYZ Point, HorizontalTextAlignment H, VerticalTextAlignment V)> anchors, List<string> report)
 	{
 		var notes = new List<TextNote>();
 		int removed = 0;
 		int failed = 0;
-		Dictionary<ElementId, List<TextNote>> existing = s.ReplaceExistingText ? ModelReader.ByOwnerView<TextNote>(doc) : null;
+		if (s.ReplaceExistingText)
+		{
+			// Un solo borrado para todas las hojas.
+			var old = ModelReader.ByOwnerView<TextNote>(doc, s.SheetIds).Values
+				.SelectMany(l => l)
+				.Where(n => n.GetTypeId() == type.Id)
+				.Select(n => n.Id)
+				.ToList();
+			if (old.Count > 0)
+			{
+				doc.Delete(old);
+				removed = old.Count;
+			}
+		}
+
 		foreach (ViewSheet sheet in sheets)
 		{
-			if (existing != null && existing.TryGetValue(sheet.Id, out List<TextNote> onSheet))
-			{
-				var old = onSheet.Where(n => n.GetTypeId() == type.Id).Select(n => n.Id).ToList();
-				if (old.Count > 0)
-				{
-					doc.Delete(old);
-					removed += old.Count;
-				}
-			}
-
 			try
 			{
-				GetAnchor(doc, sheet, s, out XYZ point, out HorizontalTextAlignment h, out VerticalTextAlignment v);
+				(XYZ point, HorizontalTextAlignment h, VerticalTextAlignment v) = anchors[sheet.Id];
 				var options = new TextNoteOptions(type.Id) { HorizontalAlignment = h, VerticalAlignment = v, KeepRotatedTextReadable = true };
 				notes.Add(TextNote.Create(doc, sheet.Id, point, s.Text.Trim(), options));
 			}
@@ -901,7 +965,7 @@ internal static class AsBuiltEngine
 	{
 		BoundingBoxUV o = sheet.Outline;
 		double widthMm = (o.Max.U - o.Min.U) * 304.8;
-		return (int)Math.Max(3600, Math.Min(6000, widthMm * 4.5));
+		return (int)Math.Max(3600, Math.Min(5200, widthMm * 4.2));
 	}
 
 	private static Bitmap ExportSheet(Document doc, ViewSheet sheet, int pixels)

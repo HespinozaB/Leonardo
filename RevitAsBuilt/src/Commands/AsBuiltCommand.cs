@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows.Forms;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
@@ -33,7 +34,8 @@ public class AsBuiltCommand : IExternalCommand
 		{
 			Preview = (settings, sheetId) => AsBuiltEngine.Preview(doc, settings, sheetId),
 			Locate = (sheetId, candidates, progress) => AsBuiltEngine.LocateParameters(doc, sheetId, candidates, progress),
-			Apply = settings => AsBuiltEngine.Apply(doc, settings, out _)
+			Apply = (settings, progress) => AsBuiltEngine.Apply(doc, settings, out _, progress),
+			Arrowheads = () => ModelReader.GetArrowheads(doc).Select(a => a.Name).Distinct().OrderBy(n => n).ToList()
 		};
 
 		try
