@@ -53,6 +53,7 @@ internal static class AsBuiltEngine
 		}
 
 		TablePlan tables = PlanTables(doc, s, sheets);
+		RevisionPlan revisions = PlanRevisions(doc, s, sheets);
 		Lap("medir");
 		using (var t = new Transaction(doc, "EMASY: Membrete As-Built"))
 		{
@@ -64,7 +65,8 @@ internal static class AsBuiltEngine
 
 			// La revisión se procesa antes que los parámetros: se busca por el número que la hoja muestra ahora (R01).
 			Step("Revisiones…");
-			ApplyRevisions(doc, s, sheets, report);
+			Revision newRevision = ApplyRevisions(doc, s, sheets, report);
+			ApplyPreviousRevisions(doc, s, sheets, newRevision, revisions, report);
 			Lap("revisiones");
 			Step($"Parámetros del membrete en {sheets.Count} hoja(s)…");
 			ApplyParameters(doc, s, sheets, report);
@@ -193,12 +195,12 @@ internal static class AsBuiltEngine
 	/// Si ya existe una revisión con la misma fecha y descripción (porque ya se aplicó antes) se reutiliza y no se duplica.
 	/// El número sale de una secuencia propia con un único valor ("AB").
 	/// </summary>
-	private static void ApplyRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
+	private static Revision ApplyRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
 	{
 		NewRevision n = s.Revision;
 		if (n == null)
 		{
-			return;
+			return null;
 		}
 
 		string date = n.Date?.Trim() ?? string.Empty;
@@ -246,7 +248,156 @@ internal static class AsBuiltEngine
 			}
 		}
 
-		report.Add($"Revisión {(created ? "nueva" : "existente")} {n.Number} · {date} · {description} agregada a {added} hoja(s); las anteriores se mantienen.");
+		report.Add($"Revisión {(created ? "nueva" : "existente")} {n.Number} · {date} · {description} agregada a {added} hoja(s).");
+		return rev;
+	}
+
+	/// <summary>Lo que hay que saber de las revisiones de cada hoja, leído antes de cambiar nada.</summary>
+	private sealed class RevisionPlan
+	{
+		/// <summary>Revisiones que la hoja muestra porque tiene nubes (en la hoja o en sus vistas): no se pueden quitar de la lista.</summary>
+		public readonly Dictionary<ElementId, HashSet<ElementId>> FromClouds = new Dictionary<ElementId, HashSet<ElementId>>();
+		public readonly Dictionary<ElementId, ElementId> Current = new Dictionary<ElementId, ElementId>();
+		/// <summary>Tablas de revisiones del membrete de cada hoja.</summary>
+		public readonly Dictionary<ElementId, List<ElementId>> Schedules = new Dictionary<ElementId, List<ElementId>>();
+	}
+
+	private static RevisionPlan PlanRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets)
+	{
+		var plan = new RevisionPlan();
+		if (!s.HidePreviousRevisions)
+		{
+			return plan;
+		}
+
+		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, s.SheetIds);
+		foreach (ViewSheet sheet in sheets)
+		{
+			var additional = new HashSet<ElementId>(sheet.GetAdditionalRevisionIds());
+			plan.FromClouds[sheet.Id] = new HashSet<ElementId>(sheet.GetAllRevisionIds().Where(id => !additional.Contains(id)));
+			plan.Current[sheet.Id] = sheet.GetCurrentRevision();
+			plan.Schedules[sheet.Id] = index.TryGetValue(sheet.Id, out List<ScheduleSheetInstance> list)
+				? list.Where(x => x.IsTitleblockRevisionSchedule).Select(x => x.ScheduleId).Distinct().ToList()
+				: new List<ElementId>();
+		}
+
+		return plan;
+	}
+
+	/// <summary>
+	/// Deja en la tabla de revisiones de cada hoja solo la revisión nueva (AB). Las demás se quitan de la hoja; si alguna
+	/// sigue apareciendo porque tiene nubes en la hoja o en sus vistas, la tabla de revisiones del membrete se filtra
+	/// para mostrar solo esa revisión (eso vale para todas las hojas con ese membrete).
+	/// </summary>
+	private static void ApplyPreviousRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, Revision newRevision,
+		RevisionPlan plan, List<string> report)
+	{
+		if (!s.HidePreviousRevisions)
+		{
+			return;
+		}
+
+		int removedFrom = 0;
+		var filterTargets = new Dictionary<ElementId, ElementId>();
+		var conflicts = new HashSet<ElementId>();
+		foreach (ViewSheet sheet in sheets)
+		{
+			ElementId keep = newRevision?.Id ?? (plan.Current.TryGetValue(sheet.Id, out ElementId c) ? c : ElementId.InvalidElementId);
+			if (keep == ElementId.InvalidElementId)
+			{
+				continue;
+			}
+
+			ICollection<ElementId> ids = sheet.GetAdditionalRevisionIds();
+			var only = ids.Where(id => id == keep).ToList();
+			if (only.Count != ids.Count)
+			{
+				sheet.SetAdditionalRevisionIds(only);
+				removedFrom++;
+			}
+
+			if (plan.FromClouds.TryGetValue(sheet.Id, out HashSet<ElementId> clouds) && clouds.Any(id => id != keep))
+			{
+				foreach (ElementId schedule in plan.Schedules[sheet.Id])
+				{
+					if (filterTargets.TryGetValue(schedule, out ElementId other) && other != keep)
+					{
+						conflicts.Add(schedule);
+					}
+
+					filterTargets[schedule] = keep;
+				}
+			}
+		}
+
+		int filtered = 0;
+		foreach (KeyValuePair<ElementId, ElementId> entry in filterTargets)
+		{
+			if (!conflicts.Contains(entry.Key) && doc.GetElement(entry.Key) is ViewSchedule schedule
+				&& doc.GetElement(entry.Value) is Revision rev && FilterToRevision(schedule, rev))
+			{
+				filtered++;
+			}
+		}
+
+		report.Add($"Revisiones anteriores quitadas de {removedFrom} hoja(s); queda solo la {(newRevision != null ? "nueva" : "actual")}." +
+			(filtered > 0 ? $" {filtered} tabla(s) de revisiones del membrete filtrada(s) porque había nubes de revisiones anteriores (afecta a las hojas con ese membrete)." : string.Empty) +
+			(conflicts.Count > 0 ? " Algunas hojas con el mismo membrete tienen revisiones actuales distintas: no se filtró su tabla." : string.Empty));
+	}
+
+	/// <summary>Filtra la tabla de revisiones para que muestre solo la revisión indicada (por fecha y descripción, o por número).</summary>
+	private static bool FilterToRevision(ViewSchedule schedule, Revision rev)
+	{
+		try
+		{
+			ScheduleDefinition def = schedule.Definition;
+			var wanted = new List<(BuiltInParameter Param, string Value)>
+			{
+				(BuiltInParameter.PROJECT_REVISION_REVISION_DESCRIPTION, rev.Description),
+				(BuiltInParameter.PROJECT_REVISION_REVISION_DATE, rev.RevisionDate),
+				(BuiltInParameter.PROJECT_REVISION_REVISION_NUM, rev.RevisionNumber)
+			};
+			bool any = false;
+			foreach ((BuiltInParameter param, string value) in wanted)
+			{
+				if (string.IsNullOrEmpty(value) || (any && param == BuiltInParameter.PROJECT_REVISION_REVISION_NUM))
+				{
+					continue;
+				}
+
+				ScheduleField field = Enumerable.Range(0, def.GetFieldCount()).Select(def.GetField)
+					.FirstOrDefault(f => f.ParameterId == new ElementId(param));
+				if (field == null)
+				{
+					continue;
+				}
+
+				// Se reemplaza un filtro "igual a" anterior sobre el mismo campo (de una aplicación previa).
+				IList<ScheduleFilter> filters = def.GetFilters();
+				for (int i = filters.Count - 1; i >= 0; i--)
+				{
+					if (filters[i].FieldId == field.FieldId && filters[i].FilterType == ScheduleFilterType.Equal)
+					{
+						def.RemoveFilter(i);
+					}
+				}
+
+				try
+				{
+					def.AddFilter(new ScheduleFilter(field.FieldId, ScheduleFilterType.Equal, value));
+					any = true;
+				}
+				catch (Exception)
+				{
+				}
+			}
+
+			return any;
+		}
+		catch (Exception)
+		{
+			return false;
+		}
 	}
 
 	/// <summary>Secuencia alfanumérica propia de la revisión con un único valor (por ejemplo "AB").</summary>
@@ -399,44 +550,87 @@ internal static class AsBuiltEngine
 		report.Add($"{what} ocultas ({revisions} revisión(es), {views} vista(s)/plantilla(s)).");
 	}
 
-	/// <summary>Tablas de la hoja (también la tabla de revisiones del membrete).</summary>
-	public static List<(ScheduleSheetInstance Instance, SheetTable Info)> GetTables(Document doc, ViewSheet sheet,
-		Dictionary<ElementId, List<ScheduleSheetInstance>> index = null, bool measure = true)
+	/// <summary>
+	/// Tablas de la hoja: tablas de planificación (también la de revisiones del membrete) y leyendas o vistas de dibujo
+	/// colocadas, que a menudo hacen de tabla. Las que Revit no sabe medir se listan igual (sin recuadro en el plano).
+	/// </summary>
+	public static List<(Element Element, SheetTable Info)> GetTables(Document doc, ViewSheet sheet,
+		Dictionary<ElementId, List<ScheduleSheetInstance>> schedules = null, Dictionary<ElementId, List<Viewport>> viewports = null,
+		bool measure = true)
 	{
-		var list = new List<(ScheduleSheetInstance, SheetTable)>();
-		index ??= ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, new[] { sheet.Id });
-		if (!index.TryGetValue(sheet.Id, out List<ScheduleSheetInstance> instances))
+		var list = new List<(Element, SheetTable)>();
+		schedules ??= ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, new[] { sheet.Id });
+		viewports ??= ModelReader.ByOwnerView<Viewport>(doc, new[] { sheet.Id });
+
+		if (schedules.TryGetValue(sheet.Id, out List<ScheduleSheetInstance> instances))
 		{
-			return list;
+			foreach (ScheduleSheetInstance inst in instances)
+			{
+				string name = inst.Name;
+				if (string.IsNullOrWhiteSpace(name) && doc.GetElement(inst.ScheduleId) is ViewSchedule vs)
+				{
+					name = vs.Name;
+				}
+
+				// Medir solo para la vista previa: al aplicar no hace falta y obligaría a regenerar.
+				BoundingBoxXYZ box = null;
+				if (measure)
+				{
+					try
+					{
+						box = inst.get_BoundingBox(sheet);
+					}
+					catch (Exception)
+					{
+					}
+				}
+
+				var info = new SheetTable { Name = name ?? "(tabla)", IsTitleBlockRevision = inst.IsTitleblockRevisionSchedule };
+				if (box != null)
+				{
+					SetBox(info, box.Min.X, box.Min.Y, box.Max.X, box.Max.Y);
+				}
+
+				list.Add((inst, info));
+			}
 		}
 
-		foreach (ScheduleSheetInstance inst in instances)
+		if (viewports.TryGetValue(sheet.Id, out List<Viewport> vps))
 		{
-			// Medir solo para la vista previa: al aplicar no hace falta y obligaría a regenerar.
-			BoundingBoxXYZ box = measure ? inst.get_BoundingBox(sheet) : null;
-			if (measure && box == null)
+			foreach (Viewport vp in vps)
 			{
-				continue;
-			}
+				if (!(doc.GetElement(vp.ViewId) is View view) || (view.ViewType != ViewType.Legend && view.ViewType != ViewType.DraftingView))
+				{
+					continue;
+				}
 
-			string name = inst.Name;
-			if (string.IsNullOrWhiteSpace(name) && doc.GetElement(inst.ScheduleId) is ViewSchedule vs)
-			{
-				name = vs.Name;
-			}
+				var info = new SheetTable { Name = view.Name, Kind = view.ViewType == ViewType.Legend ? "leyenda" : "vista de dibujo" };
+				if (measure)
+				{
+					try
+					{
+						Outline o = vp.GetBoxOutline();
+						SetBox(info, o.MinimumPoint.X, o.MinimumPoint.Y, o.MaximumPoint.X, o.MaximumPoint.Y);
+					}
+					catch (Exception)
+					{
+					}
+				}
 
-			list.Add((inst, new SheetTable
-			{
-				Name = name ?? "(tabla)",
-				IsTitleBlockRevision = inst.IsTitleblockRevisionSchedule,
-				MinX = box?.Min.X ?? 0,
-				MinY = box?.Min.Y ?? 0,
-				MaxX = box?.Max.X ?? 0,
-				MaxY = box?.Max.Y ?? 0
-			}));
+				list.Add((vp, info));
+			}
 		}
 
 		return list;
+	}
+
+	private static void SetBox(SheetTable t, double minX, double minY, double maxX, double maxY)
+	{
+		t.HasBox = maxX > minX && maxY > minY;
+		t.MinX = minX;
+		t.MinY = minY;
+		t.MaxX = maxX;
+		t.MaxY = maxY;
 	}
 
 	public static bool MatchesCriterion(string tableName, string criterion) =>
@@ -459,9 +653,10 @@ internal static class AsBuiltEngine
 		}
 
 		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, s.SheetIds);
+		Dictionary<ElementId, List<Viewport>> viewports = ModelReader.ByOwnerView<Viewport>(doc, s.SheetIds);
 		foreach (ViewSheet sheet in sheets)
 		{
-			foreach ((ScheduleSheetInstance inst, SheetTable info) in GetTables(doc, sheet, index, measure: false))
+			foreach ((Element inst, SheetTable info) in GetTables(doc, sheet, index, viewports, measure: false))
 			{
 				if (!MatchesCriterion(info.Name, s.TableCriterion))
 				{
@@ -478,9 +673,9 @@ internal static class AsBuiltEngine
 
 					ids.Add(inst.Id);
 				}
-				else
+				else if (inst is ScheduleSheetInstance schedule)
 				{
-					plan.Empty.Add(inst.ScheduleId);
+					plan.Empty.Add(schedule.ScheduleId);
 				}
 			}
 		}

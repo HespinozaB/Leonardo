@@ -84,6 +84,9 @@ internal sealed class ZoomPanel : Panel
 	/// <summary>Clic sobre un recuadro.</summary>
 	public event Action<Overlay> OverlayClicked;
 
+	/// <summary>Clic donde no hay ningún recuadro.</summary>
+	public event Action EmptyClicked;
+
 	public Image Image
 	{
 		get => _image;
@@ -248,17 +251,24 @@ internal sealed class ZoomPanel : Panel
 		return f.Contains(p);
 	}
 
+	/// <summary>El recuadro más pequeño bajo el cursor (así una tabla dentro de otra zona grande también se puede elegir).</summary>
 	private Overlay OverlayAt(Point p)
 	{
-		for (int i = Overlays.Count - 1; i >= 0; i--)
+		Overlay best = null;
+		float bestArea = float.MaxValue;
+		foreach (Overlay o in Overlays)
 		{
-			if (ToScreen(Overlays[i].Rect).Contains(p))
+			RectangleF r = ToScreen(o.Rect);
+			r.Inflate(3, 3);
+			float area = r.Width * r.Height;
+			if (r.Contains(p) && area < bestArea)
 			{
-				return Overlays[i];
+				best = o;
+				bestArea = area;
 			}
 		}
 
-		return null;
+		return best;
 	}
 
 	protected override void OnMouseEnter(EventArgs e)
@@ -389,6 +399,10 @@ internal sealed class ZoomPanel : Panel
 					{
 						OverlayClicked?.Invoke(hit);
 					}
+					else
+					{
+						EmptyClicked?.Invoke();
+					}
 				}
 				else
 				{
@@ -403,6 +417,10 @@ internal sealed class ZoomPanel : Panel
 					if (hit != null)
 					{
 						OverlayClicked?.Invoke(hit);
+					}
+					else
+					{
+						EmptyClicked?.Invoke();
 					}
 				}
 

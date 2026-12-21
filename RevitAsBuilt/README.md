@@ -6,6 +6,11 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
+## Novedades 1.6
+* **Ocultar revisiones anteriores (solo dejar la nueva)** reemplaza a "Ocultar nubes" y "Ocultar etiquetas": quita R01, R02… de las hojas marcadas para que la tabla de revisiones muestre solo AB, y oculta nubes y etiquetas de revisión. Si una revisión anterior sigue en la hoja porque tiene nubes, se filtra la tabla de revisiones del membrete para mostrar solo AB (afecta a las hojas con ese membrete).
+* Tablas: el criterio es **"contiene"** (sin importar mayúsculas ni tildes). Se reconocen también leyendas y vistas de dibujo colocadas, y las tablas que Revit no sabe medir aparecen en la lista igualmente.
+* Para elegir una tabla: clic en el plano (gana el recuadro más pequeño bajo el cursor) o clic en la lista "En la hoja". Si haces clic donde no hay tabla de Revit, se avisa (suele ser dibujo del membrete).
+
 ## Novedades 1.5
 * **Nueva revisión en lugar de reemplazar**: el paso Membrete crea una revisión nueva (Rev N° AB · Fecha · Descripción As Built) y la agrega a las hojas marcadas. R01 y las revisiones anteriores se mantienen en la tabla.
 * Si ya existe una revisión con la misma fecha y descripción (por haber aplicado antes), se reutiliza: no se duplica.

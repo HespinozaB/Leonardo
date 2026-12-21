@@ -99,8 +99,7 @@ internal sealed class AsBuiltForm : Form
 	private bool _freePositionKnown;
 
 	// 4 Ocultar
-	private readonly CheckBox _hideClouds = new CheckBox();
-	private readonly CheckBox _hideTags = new CheckBox();
+	private readonly CheckBox _hidePrevious = new CheckBox();
 	private readonly CheckBox _hideTables = new CheckBox();
 	private readonly TextBox _tableCriterion = new TextBox();
 	private readonly CheckBox _pickTable = new CheckBox();
@@ -401,7 +400,7 @@ internal sealed class AsBuiltForm : Form
 		var page = new Panel();
 		var note = new Label
 		{
-			Text = "Se agrega una revisión nueva a las hojas marcadas; R01 y las anteriores se mantienen.\n" +
+			Text = "Se agrega una revisión nueva a las hojas marcadas. En el paso 4 puedes ocultar las anteriores (R01, R02…).\n" +
 				"Para cambiar otros datos del membrete: \"Seleccionar en el plano\" o \"Elegir más parámetros\".",
 			Dock = DockStyle.Top,
 			Height = 40,
@@ -749,15 +748,16 @@ internal sealed class AsBuiltForm : Form
 		var page = new Panel { AutoScroll = true };
 		var grid = Grid();
 
-		_hideClouds.Text = "Ocultar nubes de revisión";
-		_hideClouds.Checked = true;
-		AddRow(grid, null, _hideClouds, null, null);
-		_hideTags.Text = "Ocultar etiquetas de revisión";
-		_hideTags.Checked = true;
-		AddRow(grid, null, _hideTags, null, null);
+		AddSection(grid, "Revisiones");
+		_hidePrevious.Text = "Ocultar revisiones anteriores (solo dejar la revisión nueva)";
+		_hidePrevious.AutoSize = true;
+		_hidePrevious.Checked = true;
+		AddRow(grid, null, _hidePrevious, null, null);
+		AddHint(grid, "La tabla de revisiones queda solo con la nueva (R01, R02… se quitan de la hoja). También se ocultan nubes y etiquetas de revisión.");
 
 		AddSection(grid, "Tablas");
-		_hideTables.Text = "Ocultar las tablas cuyo nombre contenga:";
+		_hideTables.Text = "Ocultar las tablas cuyo nombre contenga…";
+		_hideTables.AutoSize = true;
 		AddRow(grid, null, _hideTables, null, null);
 		_tableCriterion.TextChanged += (s, e) =>
 		{
@@ -773,12 +773,21 @@ internal sealed class AsBuiltForm : Form
 		_pickTable.Appearance = Appearance.Button;
 		_pickTable.AutoSize = true;
 		_pickTable.CheckedChanged += (s, e) => RefreshOverlays();
-		AddRow(grid, "Nombre", _tableCriterion, null, _pickTable);
-		AddHint(grid, "Haz clic en una tabla del plano para tomar su nombre. En rojo: las que se ocultan.");
+		AddRow(grid, "Contiene", _tableCriterion, null, _pickTable);
+		AddHint(grid, "Si el nombre de una tabla contiene este texto, se oculta (sin importar mayúsculas ni tildes). " +
+			"Para tomar un nombre: clic en la tabla del plano o en la lista. ✖ = se oculta.");
 		_tableList.Height = 110;
 		_tableList.Dock = DockStyle.Fill;
 		_tableList.IntegralHeight = false;
-		_tableList.SelectionMode = SelectionMode.None;
+		_tableList.SelectionMode = SelectionMode.One;
+		_tableList.Cursor = Cursors.Hand;
+		_tableList.Click += (s, e) =>
+		{
+			if (_tableList.SelectedItem is TableItem item)
+			{
+				PickTable(item.Table);
+			}
+		};
 		AddRow(grid, "En la hoja", _tableList, null, null);
 
 		if (_info.YesNoParams.Count > 0)
@@ -808,9 +817,7 @@ internal sealed class AsBuiltForm : Form
 	{
 		if (_step == 3 && overlay.Tag is SheetTable table)
 		{
-			_tableCriterion.Text = table.Name;
-			_hideTables.Checked = true;
-			_previewInfo.Text = $"Criterio: tablas cuyo nombre contiene \"{table.Name}\".";
+			PickTable(table);
 		}
 		else if (_step == 1 && overlay.Tag is ParamLocation loc)
 		{
@@ -819,13 +826,39 @@ internal sealed class AsBuiltForm : Form
 		}
 	}
 
+	private void PickTable(SheetTable table)
+	{
+		_tableCriterion.Text = table.Name;
+		_hideTables.Checked = true;
+		_previewInfo.Text = $"Se ocultan las tablas cuyo nombre contiene \"{table.Name}\"." +
+			(table.IsTitleBlockRevision ? " Es la tabla de revisiones del membrete: se vacía en todas las hojas con ese membrete." : string.Empty);
+		RefreshTables();
+	}
+
+	private void OnEmptyClicked()
+	{
+		if (_step == 3 && _pickTable.Checked)
+		{
+			_previewInfo.Text = "Ahí no hay una tabla de Revit: suele ser parte del dibujo del membrete. " +
+				"Elígela en la lista \"En la hoja\" o usa \"Visibilidad del membrete\".";
+		}
+	}
+
+	private sealed class TableItem
+	{
+		public SheetTable Table;
+		public bool Hide;
+
+		public override string ToString() => (Hide ? "✖  " : "     ") + Table + (Table.HasBox ? string.Empty : "  · no se ve en la vista previa");
+	}
+
 	private void RefreshTables()
 	{
 		_tableList.Items.Clear();
 		foreach (SheetTable t in _lastPreview?.Tables ?? new List<SheetTable>())
 		{
 			bool hide = _hideTables.Checked && AsBuiltEngine.MatchesCriterion(t.Name, _tableCriterion.Text);
-			_tableList.Items.Add((hide ? "✖ se oculta   " : "     ") + t.Name + (t.IsTitleBlockRevision ? "  (del membrete)" : string.Empty));
+			_tableList.Items.Add(new TableItem { Table = t, Hide = hide });
 		}
 
 		if (_tableList.Items.Count == 0)
@@ -859,7 +892,8 @@ internal sealed class AsBuiltForm : Form
 		var lines = new List<string> { $"• Hojas: {s.SheetIds.Count}", string.Empty, "MEMBRETE" };
 		if (s.Revision != null)
 		{
-			lines.Add($"   Revisión nueva:  {s.Revision.Number}  ·  {s.Revision.Date}  ·  {s.Revision.Description}  (R01 se mantiene)");
+			lines.Add($"   Revisión nueva:  {s.Revision.Number}  ·  {s.Revision.Date}  ·  {s.Revision.Description}" +
+				(s.HidePreviousRevisions ? "  (las anteriores se ocultan)" : "  (las anteriores se mantienen)"));
 		}
 
 		foreach (ParamEdit e in s.Edits)
@@ -872,14 +906,9 @@ internal sealed class AsBuiltForm : Form
 		lines.Add(s.PlaceText ? $"   \"{s.Text}\"  {s.Style.SizeMm:0.##} mm  en X {s.XMm:0.#} · Y {s.YMm:0.#} mm" : "   (no se coloca)");
 		lines.Add(string.Empty);
 		lines.Add("OCULTAR");
-		if (s.HideClouds)
+		if (s.HidePreviousRevisions)
 		{
-			lines.Add("   Nubes de revisión");
-		}
-
-		if (s.HideCloudTags)
-		{
-			lines.Add("   Etiquetas de revisión");
+			lines.Add("   Revisiones anteriores (solo queda la nueva), con sus nubes y etiquetas");
 		}
 
 		if (s.HideTables && !string.IsNullOrWhiteSpace(s.TableCriterion))
@@ -981,6 +1010,7 @@ internal sealed class AsBuiltForm : Form
 		_zoom.MarkerResized += OnTextResized;
 		_zoom.AreaSelected += OnAreaSelected;
 		_zoom.OverlayClicked += OnTableClicked;
+		_zoom.EmptyClicked += OnEmptyClicked;
 		_previewInfo.Dock = DockStyle.Bottom;
 		_previewInfo.Height = 26;
 		_previewInfo.TextAlign = ContentAlignment.MiddleLeft;
@@ -1006,7 +1036,7 @@ internal sealed class AsBuiltForm : Form
 
 		if (_step <= 2)
 		{
-			s.HideClouds = s.HideCloudTags = s.HideTables = false;
+			s.HidePreviousRevisions = s.HideClouds = s.HideCloudTags = s.HideTables = false;
 			s.YesNo = new List<YesNoEdit>();
 		}
 
@@ -1147,7 +1177,7 @@ internal sealed class AsBuiltForm : Form
 			foreach (SheetTable t in _lastPreview.Tables)
 			{
 				bool hide = _hideTables.Checked && AsBuiltEngine.MatchesCriterion(t.Name, _tableCriterion.Text);
-				if (!hide && !_pickTable.Checked)
+				if (!t.HasBox || (!hide && !_pickTable.Checked))
 				{
 					continue;
 				}
@@ -1216,8 +1246,9 @@ internal sealed class AsBuiltForm : Form
 			XMm = (double)_x.Value,
 			YMm = (double)_y.Value,
 			ReplaceExistingText = _replaceText.Checked,
-			HideClouds = _hideClouds.Checked,
-			HideCloudTags = _hideTags.Checked,
+			HidePreviousRevisions = _hidePrevious.Checked,
+			HideClouds = _hidePrevious.Checked,
+			HideCloudTags = _hidePrevious.Checked,
 			HideTables = _hideTables.Checked,
 			TableCriterion = _tableCriterion.Text.Trim()
 		};
@@ -1285,6 +1316,7 @@ internal sealed class AsBuiltForm : Form
 			XMm = s.XMm,
 			YMm = s.YMm,
 			ReplaceExistingText = s.ReplaceExistingText,
+			HidePreviousRevisions = s.HidePreviousRevisions,
 			HideClouds = s.HideClouds,
 			HideCloudTags = s.HideCloudTags,
 			HideTables = s.HideTables,
@@ -1328,8 +1360,7 @@ internal sealed class AsBuiltForm : Form
 		}
 
 		_replaceText.Checked = t.ReplaceExistingText;
-		_hideClouds.Checked = t.HideClouds;
-		_hideTags.Checked = t.HideCloudTags;
+		_hidePrevious.Checked = t.HidePreviousRevisions;
 		_hideTables.Checked = t.HideTables;
 		_tableCriterion.Text = t.TableCriterion ?? string.Empty;
 		_lastSignature = null;

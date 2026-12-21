@@ -154,6 +154,8 @@ internal sealed class AsBuiltSettings
 	public bool ReplaceExistingText = true;
 
 	// Ocultar
+	/// <summary>Deja en la tabla de revisiones de cada hoja solo la revisión nueva (o la actual si no se crea una).</summary>
+	public bool HidePreviousRevisions = true;
 	public bool HideClouds = true;
 	public bool HideCloudTags = true;
 	public bool HideTables;
@@ -173,7 +175,12 @@ internal sealed class SheetTable
 {
 	public string Name;
 	public bool IsTitleBlockRevision;
+	/// <summary>"" = tabla de planificación; "leyenda" o "vista de dibujo" para vistas colocadas que hacen de tabla.</summary>
+	public string Kind = string.Empty;
+	public bool HasBox;
 	public double MinX, MinY, MaxX, MaxY;
+
+	public override string ToString() => Name + (IsTitleBlockRevision ? "  (del membrete)" : Kind.Length > 0 ? $"  ({Kind})" : string.Empty);
 }
 
 /// <summary>Zona de la hoja donde se ve el valor de un parámetro (detectada comparando imágenes).</summary>
@@ -228,6 +235,7 @@ public sealed class AsBuiltTemplate
 	public double YMm;
 	public bool ReplaceExistingText = true;
 
+	public bool HidePreviousRevisions = true;
 	public bool HideClouds = true;
 	public bool HideCloudTags = true;
 	public bool HideTables;
