@@ -6,10 +6,17 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
-## Asistente en 5 pasos (versión 1.2)
+## Novedades 1.3
+* **Más rápido con muchos planos**: los membretes, tablas y textos se buscan una sola vez en todo el modelo (antes se recorría cada hoja varias veces, lo que en modelos grandes tardaba muchísimo). Si una hoja falla, las demás se aplican igual y el resumen lo indica.
+* **Seleccionar en el plano** usa pocas exportaciones (búsqueda binaria): 30 parámetros → 6 exportaciones en lugar de 30.
+* Vista previa más nítida (~4,5 px por mm de papel, suavizada al hacer zoom) y guardada en memoria: ir y volver entre pasos no vuelve a generarla.
+* En el paso Membrete la vista previa no muestra la etiqueta AS-BUILT; "Ir a la etiqueta" solo aparece en el paso Etiqueta.
+* Plantilla, Importar y Exportar están en la barra de abajo (paso 1).
+
+## Asistente en 5 pasos
 Abajo siempre: **◀ Atrás · Siguiente ▶ · Cerrar**. Desde el paso 2 la hoja se ve a la derecha (vista previa real: los cambios se aplican en memoria, se exporta la imagen y se deshacen).
 
-1. **Hojas**: marca los planos. Arriba: **Plantilla** (las guardadas), **Importar…** y **Exportar…** la configuración (`.asbuilt.xml`).
+1. **Hojas**: marca los planos. Abajo: **Plantilla** (las guardadas), **Importar…** y **Exportar…** la configuración (`.asbuilt.xml`).
 2. **Membrete – Cambio de revisión**: Rev N°, Fecha y Descripción con **valor actual fijo** (se elige de una lista con los valores del modelo; arranca con la revisión vigente de la hoja) → **valor nuevo**.
    * **+ Elegir más parámetros**: agrega otros parámetros del membrete a la lista (se quitan con ✕).
    * **Seleccionar en el plano**: ubica en la hoja dónde se ve cada parámetro (los vacía uno a uno en memoria y compara imágenes; el modelo no cambia) y los dibuja en azul. Encierra con un recuadro o haz clic en los que quieras cambiar: se agregan a la lista (en naranja).

@@ -214,10 +214,13 @@ internal static class AsBuiltEngine
 			}
 		}
 
+		int failed = 0;
 		foreach (ElementId id in matched)
 		{
 			var rev = (Revision)doc.GetElement(id);
 			bool issued = rev.Issued;
+			try
+			{
 			if (issued)
 			{
 				rev.Issued = false;
@@ -237,13 +240,20 @@ internal static class AsBuiltEngine
 			{
 				rev.RevisionNumberingSequenceId = GetOrCreateSequence(doc, s.RevNumber.NewValue.Trim(), rev.Id).Id;
 			}
-
-			rev.Issued = issued;
+			}
+			catch (Exception)
+			{
+				failed++;
+			}
+			finally
+			{
+				rev.Issued = issued;
+			}
 		}
 
 		report.Add(matched.Count == 0
 			? "Revisiones: ninguna tiene los valores actuales elegidos (no se cambió ninguna)."
-			: $"Revisiones cambiadas: {matched.Count} (número, fecha y descripción).");
+			: $"Revisiones cambiadas: {matched.Count - failed} (número, fecha y descripción)" + (failed > 0 ? $"; no se pudo en {failed}." : "."));
 	}
 
 	private static bool IsActive(Replacement r) => r != null && !string.IsNullOrWhiteSpace(r.OldValue);
@@ -399,10 +409,17 @@ internal static class AsBuiltEngine
 	}
 
 	/// <summary>Tablas de la hoja (también la tabla de revisiones del membrete).</summary>
-	public static List<(ScheduleSheetInstance Instance, SheetTable Info)> GetTables(Document doc, ViewSheet sheet)
+	public static List<(ScheduleSheetInstance Instance, SheetTable Info)> GetTables(Document doc, ViewSheet sheet,
+		Dictionary<ElementId, List<ScheduleSheetInstance>> index = null)
 	{
 		var list = new List<(ScheduleSheetInstance, SheetTable)>();
-		foreach (ScheduleSheetInstance inst in new FilteredElementCollector(doc, sheet.Id).OfClass(typeof(ScheduleSheetInstance)).Cast<ScheduleSheetInstance>())
+		index ??= ModelReader.ByOwnerView<ScheduleSheetInstance>(doc);
+		if (!index.TryGetValue(sheet.Id, out List<ScheduleSheetInstance> instances))
+		{
+			return list;
+		}
+
+		foreach (ScheduleSheetInstance inst in instances)
 		{
 			BoundingBoxXYZ box = inst.get_BoundingBox(sheet);
 			if (box == null)
@@ -447,10 +464,11 @@ internal static class AsBuiltEngine
 		int hidden = 0;
 		var emptied = new HashSet<ElementId>();
 		var failed = new HashSet<string>();
+		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc);
 		foreach (ViewSheet sheet in sheets)
 		{
 			var toHide = new List<ElementId>();
-			foreach ((ScheduleSheetInstance inst, SheetTable info) in GetTables(doc, sheet))
+			foreach ((ScheduleSheetInstance inst, SheetTable info) in GetTables(doc, sheet, index))
 			{
 				if (!MatchesCriterion(info.Name, s.TableCriterion))
 				{
@@ -578,11 +596,13 @@ internal static class AsBuiltEngine
 	{
 		var notes = new List<TextNote>();
 		int removed = 0;
+		int failed = 0;
+		Dictionary<ElementId, List<TextNote>> existing = s.ReplaceExistingText ? ModelReader.ByOwnerView<TextNote>(doc) : null;
 		foreach (ViewSheet sheet in sheets)
 		{
-			if (s.ReplaceExistingText)
+			if (existing != null && existing.TryGetValue(sheet.Id, out List<TextNote> onSheet))
 			{
-				var old = new FilteredElementCollector(doc, sheet.Id).OfClass(typeof(TextNote)).Where(n => n.GetTypeId() == type.Id).Select(n => n.Id).ToList();
+				var old = onSheet.Where(n => n.GetTypeId() == type.Id).Select(n => n.Id).ToList();
 				if (old.Count > 0)
 				{
 					doc.Delete(old);
@@ -590,12 +610,20 @@ internal static class AsBuiltEngine
 				}
 			}
 
-			GetAnchor(doc, sheet, s, out XYZ point, out HorizontalTextAlignment h, out VerticalTextAlignment v);
-			var options = new TextNoteOptions(type.Id) { HorizontalAlignment = h, VerticalAlignment = v, KeepRotatedTextReadable = true };
-			notes.Add(TextNote.Create(doc, sheet.Id, point, s.Text.Trim(), options));
+			try
+			{
+				GetAnchor(doc, sheet, s, out XYZ point, out HorizontalTextAlignment h, out VerticalTextAlignment v);
+				var options = new TextNoteOptions(type.Id) { HorizontalAlignment = h, VerticalAlignment = v, KeepRotatedTextReadable = true };
+				notes.Add(TextNote.Create(doc, sheet.Id, point, s.Text.Trim(), options));
+			}
+			catch (Exception)
+			{
+				failed++;
+			}
 		}
 
-		report.Add($"Etiqueta \"{s.Text.Trim()}\" colocada en {notes.Count} hoja(s)" + (removed > 0 ? $" (reemplazó {removed})." : "."));
+		report.Add($"Etiqueta \"{s.Text.Trim()}\" colocada en {notes.Count} hoja(s)" + (removed > 0 ? $" (reemplazó {removed})" : string.Empty) +
+			(failed > 0 ? $"; no se pudo en {failed}." : "."));
 		return notes;
 	}
 
@@ -681,7 +709,7 @@ internal static class AsBuiltEngine
 			try
 			{
 				ReadOutline(sheet, result);
-				result.Image = ExportSheet(doc, sheet, 3600);
+				result.Image = ExportSheet(doc, sheet, PreviewPixels(sheet));
 			}
 			catch (Exception ex)
 			{
@@ -708,7 +736,9 @@ internal static class AsBuiltEngine
 	// ───────────────────────────── Ubicar parámetros en el plano ─────────────────────────────
 
 	/// <summary>
-	/// Encuentra dónde se ve cada parámetro de texto: lo vacía temporalmente, exporta la hoja y compara con la original.
+	/// Encuentra dónde se ve cada parámetro de texto comparando imágenes de la hoja. En lugar de una exportación por
+	/// parámetro se usan pocas (búsqueda binaria): en la exportación k se vacían los parámetros cuyo número tiene el bit k,
+	/// y cada píxel que cambia "dice" el número del parámetro que lo dibuja. Con 30 parámetros bastan 5 exportaciones.
 	/// Todo se deshace; el modelo no cambia. <paramref name="progress"/> recibe (hechos, total).
 	/// </summary>
 	public static List<ParamLocation> LocateParameters(Document doc, ElementId sheetId, IList<ParamInfo> candidates, Action<int, int> progress)
@@ -726,14 +756,33 @@ internal static class AsBuiltEngine
 			.Select(c => (Param: c, Parameter: targets.Where(t => t.Scope == c.Scope).Select(t => t.Element.LookupParameter(c.Name)).FirstOrDefault()))
 			.Where(x => x.Parameter != null && x.Parameter.StorageType == StorageType.String && !x.Parameter.IsReadOnly && !string.IsNullOrWhiteSpace(x.Parameter.AsString()))
 			.ToList();
+		if (work.Count == 0)
+		{
+			return found;
+		}
 
-		const int size = 2000;
+		int bits = 1;
+		while ((1 << bits) <= work.Count)
+		{
+			bits++;
+		}
+
+		const int size = 2400;
+		int total = bits + 1;
+		progress?.Invoke(0, total);
+		int[] codes;
+		int width;
+		int height;
 		using (Bitmap baseline = ExportSheet(doc, sheet, size))
 		{
-			for (int i = 0; i < work.Count; i++)
+			width = baseline.Width;
+			height = baseline.Height;
+			codes = new int[width * height];
+			byte[] basePixels = Pixels(baseline);
+			for (int bit = 0; bit < bits; bit++)
 			{
-				progress?.Invoke(i, work.Count);
-				using (var group = new TransactionGroup(doc, "EMASY: ubicar parámetro"))
+				progress?.Invoke(bit + 1, total);
+				using (var group = new TransactionGroup(doc, "EMASY: ubicar parámetros"))
 				{
 					group.Start();
 					try
@@ -741,28 +790,30 @@ internal static class AsBuiltEngine
 						using (var t = new Transaction(doc, "EMASY: ubicar"))
 						{
 							t.Start();
-							work[i].Parameter.Set(string.Empty);
+							for (int i = 0; i < work.Count; i++)
+							{
+								if (((i + 1) & (1 << bit)) != 0)
+								{
+									work[i].Parameter.Set(string.Empty);
+								}
+							}
+
 							t.Commit();
 						}
 
 						using Bitmap changed = ExportSheet(doc, sheet, size);
-						RectangleF? diff = Difference(baseline, changed);
-						if (diff is RectangleF r)
+						if (changed.Width == width && changed.Height == height)
 						{
-							double fx = (bounds.MaxX - bounds.MinX) / baseline.Width;
-							double fy = (bounds.MaxY - bounds.MinY) / baseline.Height;
-							found.Add(new ParamLocation
+							byte[] pixels = Pixels(changed);
+							for (int p = 0, k = 0; p < codes.Length; p++, k += 4)
 							{
-								Param = work[i].Param,
-								MinX = bounds.MinX + r.Left * fx,
-								MaxX = bounds.MinX + r.Right * fx,
-								MaxY = bounds.MaxY - r.Top * fy,
-								MinY = bounds.MaxY - r.Bottom * fy
-							});
+								int d = Math.Abs(pixels[k] - basePixels[k]) + Math.Abs(pixels[k + 1] - basePixels[k + 1]) + Math.Abs(pixels[k + 2] - basePixels[k + 2]);
+								if (d > 90)
+								{
+									codes[p] |= 1 << bit;
+								}
+							}
 						}
-					}
-					catch (Exception)
-					{
 					}
 					finally
 					{
@@ -772,54 +823,85 @@ internal static class AsBuiltEngine
 			}
 		}
 
-		progress?.Invoke(work.Count, work.Count);
+		// Caja de los píxeles de cada código (código = número del parámetro + 1).
+		var minX = new int[work.Count + 1];
+		var minY = new int[work.Count + 1];
+		var maxX = new int[work.Count + 1];
+		var maxY = new int[work.Count + 1];
+		var count = new int[work.Count + 1];
+		for (int i = 0; i <= work.Count; i++)
+		{
+			minX[i] = minY[i] = int.MaxValue;
+			maxX[i] = maxY[i] = -1;
+		}
+
+		for (int y = 0, p = 0; y < height; y++)
+		{
+			for (int x = 0; x < width; x++, p++)
+			{
+				int code = codes[p];
+				if (code == 0 || code > work.Count)
+				{
+					continue;
+				}
+
+				count[code]++;
+				minX[code] = Math.Min(minX[code], x);
+				maxX[code] = Math.Max(maxX[code], x);
+				minY[code] = Math.Min(minY[code], y);
+				maxY[code] = Math.Max(maxY[code], y);
+			}
+		}
+
+		double fx = (bounds.MaxX - bounds.MinX) / width;
+		double fy = (bounds.MaxY - bounds.MinY) / height;
+		for (int code = 1; code <= work.Count; code++)
+		{
+			if (count[code] < 3)
+			{
+				continue;
+			}
+
+			found.Add(new ParamLocation
+			{
+				Param = work[code - 1].Param,
+				MinX = bounds.MinX + (minX[code] - 2) * fx,
+				MaxX = bounds.MinX + (maxX[code] + 3) * fx,
+				MaxY = bounds.MaxY - (minY[code] - 2) * fy,
+				MinY = bounds.MaxY - (maxY[code] + 3) * fy
+			});
+		}
+
+		progress?.Invoke(total, total);
 		return found;
 	}
 
-	/// <summary>Rectángulo (píxeles) donde las dos imágenes difieren, o null si son iguales.</summary>
-	private static RectangleF? Difference(Bitmap a, Bitmap b)
+	private static byte[] Pixels(Bitmap bitmap)
 	{
-		if (a.Width != b.Width || a.Height != b.Height)
-		{
-			return null;
-		}
-
-		var rect = new Rectangle(0, 0, a.Width, a.Height);
-		BitmapData da = a.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-		BitmapData db = b.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+		var rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+		BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
 		try
 		{
-			int bytes = Math.Abs(da.Stride) * a.Height;
-			var pa = new byte[bytes];
-			var pb = new byte[bytes];
-			Marshal.Copy(da.Scan0, pa, 0, bytes);
-			Marshal.Copy(db.Scan0, pb, 0, bytes);
-			int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1, count = 0;
-			for (int y = 0; y < a.Height; y++)
+			var bytes = new byte[bitmap.Width * bitmap.Height * 4];
+			for (int y = 0; y < bitmap.Height; y++)
 			{
-				int row = y * da.Stride;
-				for (int x = 0; x < a.Width; x++)
-				{
-					int i = row + x * 4;
-					int d = Math.Abs(pa[i] - pb[i]) + Math.Abs(pa[i + 1] - pb[i + 1]) + Math.Abs(pa[i + 2] - pb[i + 2]);
-					if (d > 90)
-					{
-						count++;
-						minX = Math.Min(minX, x);
-						maxX = Math.Max(maxX, x);
-						minY = Math.Min(minY, y);
-						maxY = Math.Max(maxY, y);
-					}
-				}
+				Marshal.Copy(data.Scan0 + y * data.Stride, bytes, y * bitmap.Width * 4, bitmap.Width * 4);
 			}
 
-			return count < 3 ? (RectangleF?)null : RectangleF.FromLTRB(minX - 2, minY - 2, maxX + 3, maxY + 3);
+			return bytes;
 		}
 		finally
 		{
-			a.UnlockBits(da);
-			b.UnlockBits(db);
+			bitmap.UnlockBits(data);
 		}
+	}
+
+	/// <summary>Resolución de la vista previa: ~4,5 px por mm de papel (nítida al hacer zoom), entre 3600 y 6000 px.</summary>
+	private static int PreviewPixels(ViewSheet sheet)
+	{
+		BoundingBoxUV o = sheet.Outline;
+		double widthMm = (o.Max.U - o.Min.U) * 304.8;
+		return (int)Math.Max(3600, Math.Min(6000, widthMm * 4.5));
 	}
 
 	private static Bitmap ExportSheet(Document doc, ViewSheet sheet, int pixels)

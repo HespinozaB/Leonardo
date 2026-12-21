@@ -146,7 +146,7 @@ internal sealed class ZoomPanel : Panel
 			return;
 		}
 
-		g.InterpolationMode = _scale < 1 ? InterpolationMode.HighQualityBicubic : InterpolationMode.NearestNeighbor;
+		g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 		g.PixelOffsetMode = PixelOffsetMode.Half;
 		g.DrawImage(_image, _offset.X, _offset.Y, _image.Width * _scale, _image.Height * _scale);
 		g.SmoothingMode = SmoothingMode.AntiAlias;

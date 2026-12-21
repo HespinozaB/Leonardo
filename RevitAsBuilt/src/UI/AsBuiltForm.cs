@@ -62,6 +62,9 @@ internal sealed class AsBuiltForm : Form
 	private readonly Button _applyClose = new Button();
 	private readonly Button _exportTemplate = new Button();
 	private readonly Label _status = new Label();
+	private readonly FlowLayoutPanel _templateBar = new FlowLayoutPanel();
+	private readonly Button _goToText = new Button();
+	private readonly List<KeyValuePair<string, PreviewResult>> _cache = new List<KeyValuePair<string, PreviewResult>>();
 
 	// 1 Hojas
 	private readonly ComboBox _template = new ComboBox();
@@ -190,15 +193,36 @@ internal sealed class AsBuiltForm : Form
 		}
 
 		right.Controls.AddRange(new Control[] { close, _applyClose, _apply, _next, _back });
+		// Izquierda: plantilla / importar / exportar (paso 1) y exportar plantilla (último paso).
+		var left = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, WrapContents = false };
+		_templateBar.AutoSize = true;
+		_templateBar.WrapContents = false;
+		_templateBar.Margin = new Padding(0);
+		_templateBar.Controls.Add(Caption("Plantilla"));
+		_template.DropDownStyle = ComboBoxStyle.DropDownList;
+		_template.Width = 200;
+		_template.Margin = new Padding(0, 4, 0, 0);
+		_template.SelectedIndexChanged += (s, e) =>
+		{
+			if (_template.SelectedItem is TemplateItem item && item.Path != null)
+			{
+				LoadTemplateFile(item.Path);
+			}
+		};
+		_templateBar.Controls.Add(_template);
+		_templateBar.Controls.Add(SmallButton("Importar…", (s, e) => ImportConfig()));
+		_templateBar.Controls.Add(SmallButton("Exportar…", (s, e) => ExportConfig()));
+		_tips.SetToolTip(_template, "Plantillas guardadas con \"Exportar plantilla\" en el último paso.");
 		_exportTemplate.Text = "Exportar plantilla…";
-		_exportTemplate.AutoSize = true;
-		_exportTemplate.Dock = DockStyle.Left;
+		_exportTemplate.Size = new Size(140, 32);
 		_exportTemplate.Click += (s, e) => ExportTemplate();
+		left.Controls.Add(_templateBar);
+		left.Controls.Add(_exportTemplate);
 		_status.Dock = DockStyle.Fill;
 		_status.TextAlign = ContentAlignment.MiddleRight;
 		_status.ForeColor = Color.DimGray;
 		bottom.Controls.Add(_status);
-		bottom.Controls.Add(_exportTemplate);
+		bottom.Controls.Add(left);
 		bottom.Controls.Add(right);
 
 		Controls.Add(_split);
@@ -206,7 +230,13 @@ internal sealed class AsBuiltForm : Form
 		Controls.Add(_stepBar);
 		CancelButton = close;
 		Shown += (s, e) => ShowStep(_step);
-		FormClosed += (s, e) => _zoom.Image?.Dispose();
+		FormClosed += (s, e) =>
+		{
+			foreach (PreviewResult r in _cache.Select(c => c.Value).Distinct())
+			{
+				r.Image?.Dispose();
+			}
+		};
 	}
 
 	private void ShowStep(int step)
@@ -238,6 +268,8 @@ internal sealed class AsBuiltForm : Form
 		_back.Visible = step > 0;
 		_next.Visible = step < _pages.Length - 1;
 		_apply.Visible = _applyClose.Visible = _exportTemplate.Visible = step == _pages.Length - 1;
+		_templateBar.Visible = step == 0;
+		_goToText.Visible = step == 2;
 		AcceptButton = step == _pages.Length - 1 ? _applyClose : _next;
 
 		_stepBar.Controls.Clear();
@@ -279,21 +311,6 @@ internal sealed class AsBuiltForm : Form
 	private Panel BuildSheetsPage()
 	{
 		var page = new Panel();
-		var config = Row();
-		config.Controls.Add(Caption("Plantilla"));
-		_template.DropDownStyle = ComboBoxStyle.DropDownList;
-		_template.Width = 220;
-		_template.SelectedIndexChanged += (s, e) =>
-		{
-			if (_template.SelectedItem is TemplateItem item && item.Path != null)
-			{
-				LoadTemplateFile(item.Path);
-			}
-		};
-		config.Controls.Add(_template);
-		config.Controls.Add(SmallButton("Importar…", (s, e) => ImportConfig()));
-		config.Controls.Add(SmallButton("Exportar…", (s, e) => ExportConfig()));
-		_tips.SetToolTip(_template, "Plantillas guardadas con \"Exportar plantilla\" en el último paso.");
 
 		var search = Row();
 		search.Controls.Add(Caption("Buscar"));
@@ -326,8 +343,6 @@ internal sealed class AsBuiltForm : Form
 		page.Controls.Add(_sheets);
 		page.Controls.Add(Spacer(6));
 		page.Controls.Add(search);
-		page.Controls.Add(Spacer(4));
-		page.Controls.Add(config);
 		page.Controls.Add(Title("Hojas a pasar a As-Built"));
 		return page;
 	}
@@ -561,7 +576,7 @@ internal sealed class AsBuiltForm : Form
 				List<ParamInfo> candidates = _info.Params.Where(p => p.IsText && !string.IsNullOrWhiteSpace(p.DisplayValue)).ToList();
 				_locations[sheet.Id] = _revit.Locate(sheet.Id, candidates, (done, total) =>
 				{
-					_previewInfo.Text = $"Ubicando los parámetros en el plano… {done}/{total}";
+					_previewInfo.Text = $"Ubicando los parámetros en el plano… paso {done} de {total}";
 					_previewInfo.Refresh();
 				});
 				_previewInfo.Text = $"{_locations[sheet.Id].Count} parámetro(s) ubicados. Encierra con un recuadro (o haz clic) los que quieras cambiar.";
@@ -920,6 +935,16 @@ internal sealed class AsBuiltForm : Form
 		{
 			List<string> report = _revit.Apply(s);
 			Applied = true;
+
+			// El modelo cambió: las vistas previas y ubicaciones guardadas ya no sirven.
+			foreach (PreviewResult r in _cache.Select(c => c.Value).Distinct().Where(r => !ReferenceEquals(r, _lastPreview)))
+			{
+				r.Image?.Dispose();
+			}
+
+			_cache.Clear();
+			_locations.Clear();
+			_lastSignature = null;
 			MessageBox.Show(this, $"Listo: {s.SheetIds.Count} hoja(s).\n\n• " + string.Join("\n• ", report) + "\n\nCtrl+Z lo deshace.",
 				Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
 			if (close)
@@ -960,7 +985,11 @@ internal sealed class AsBuiltForm : Form
 		var run = SmallButton("⟳ Actualizar", (s, e) => RunPreview(keepView: true));
 		run.Font = new Font(Font, FontStyle.Bold);
 		top.Controls.Add(run);
-		top.Controls.Add(SmallButton("Ir a la etiqueta", (s, e) => ZoomToText()));
+		_goToText.Text = "Ir a la etiqueta";
+		_goToText.AutoSize = true;
+		_goToText.Margin = new Padding(6, 2, 0, 0);
+		_goToText.Click += (s, e) => ZoomToText();
+		top.Controls.Add(_goToText);
 		top.Controls.Add(SmallButton("Ajustar", (s, e) => _zoom.FitToView()));
 
 		_zoom.Dock = DockStyle.Fill;
@@ -980,18 +1009,48 @@ internal sealed class AsBuiltForm : Form
 		return panel;
 	}
 
-	/// <summary>Genera la vista previa si cambió algo desde la última.</summary>
+	/// <summary>
+	/// Lo que se muestra en cada paso: Membrete = solo cambios del membrete (sin etiqueta); Etiqueta = + etiqueta;
+	/// Ocultar y Revisar = todo.
+	/// </summary>
+	private AsBuiltSettings PreviewSettings()
+	{
+		AsBuiltSettings s = BuildSettings();
+		if (_step <= 1)
+		{
+			s.PlaceText = false;
+		}
+
+		if (_step <= 2)
+		{
+			s.HideClouds = s.HideCloudTags = s.HideTables = false;
+			s.YesNo = new List<YesNoEdit>();
+		}
+
+		return s;
+	}
+
+	private string PreviewSignature() =>
+		PreviewSheet?.Id + "|" + Math.Min(_step, 3) + "|" + TemplateStore.Signature(ToTemplate());
+
+	/// <summary>Muestra la vista previa del paso: la toma de la memoria si ya se generó con los mismos ajustes.</summary>
 	private void EnsurePreview()
 	{
-		string signature = PreviewSheet?.Id + "|" + TemplateStore.Signature(ToTemplate());
-		if (_lastPreview?.Image == null || signature != _lastSignature)
-		{
-			RunPreview(keepView: _lastPreview?.Image != null);
-		}
-		else
+		string signature = PreviewSignature();
+		if (signature == _lastSignature && _lastPreview?.Image != null)
 		{
 			RefreshOverlays();
+			return;
 		}
+
+		PreviewResult cached = _cache.Where(c => c.Key == signature).Select(c => c.Value).FirstOrDefault();
+		if (cached != null)
+		{
+			Show(cached, signature, keepView: true);
+			return;
+		}
+
+		RunPreview(keepView: _lastPreview?.Image != null);
 	}
 
 	private void RunPreview(bool keepView)
@@ -1002,42 +1061,34 @@ internal sealed class AsBuiltForm : Form
 			return;
 		}
 
-		AsBuiltSettings settings = BuildSettings();
+		AsBuiltSettings settings = PreviewSettings();
 		Cursor = Cursors.WaitCursor;
 		_previewInfo.Text = "Generando vista previa de " + sheet + "…";
 		_previewInfo.Refresh();
 		try
 		{
 			PreviewResult result = _revit.Preview(settings, sheet.Id);
-			bool sameSheet = _lastPreview != null && _lastSignature?.StartsWith(sheet.Id + "|") == true;
-			Image old = _zoom.Image;
-			_lastPreview = result;
-			_lastSignature = sheet.Id + "|" + TemplateStore.Signature(ToTemplate());
-			if (keepView && sameSheet)
-			{
-				_zoom.ReplaceImage(result.Image);
-			}
-			else
-			{
-				_zoom.Image = result.Image;
-			}
-
-			old?.Dispose();
 
 			// La primera vez la posición libre parte de donde quedó la etiqueta (arriba a la derecha).
 			if (!_freePositionKnown && result.Image != null && TextRect(result) is RectangleF rect)
 			{
 				SetFreePosition(result, rect);
-				_lastSignature = sheet.Id + "|" + TemplateStore.Signature(ToTemplate());
 			}
 
-			_previewInfo.Text = (result.Real ? "Vista previa de " : "Vista previa (sin cambios) de ") + sheet +
-				(string.IsNullOrEmpty(result.Message) ? "  ·  el modelo no cambia" : "  ·  " + result.Message);
-			RefreshTables();
-			if (!(keepView && sameSheet) && _step == 2)
+			string signature = PreviewSignature();
+			_cache.Add(new KeyValuePair<string, PreviewResult>(signature, result));
+			while (_cache.Count > 5)
 			{
-				ZoomToText();
+				// Se libera la más antigua (si no es la que se está mostrando).
+				PreviewResult oldest = _cache[0].Value;
+				_cache.RemoveAt(0);
+				if (!ReferenceEquals(oldest, _lastPreview) && !_cache.Any(c => ReferenceEquals(c.Value, oldest)))
+				{
+					oldest.Image?.Dispose();
+				}
 			}
+
+			Show(result, signature, keepView);
 		}
 		catch (Exception ex)
 		{
@@ -1046,6 +1097,30 @@ internal sealed class AsBuiltForm : Form
 		finally
 		{
 			Cursor = Cursors.Default;
+		}
+	}
+
+	private void Show(PreviewResult result, string signature, bool keepView)
+	{
+		SheetInfo sheet = PreviewSheet;
+		bool sameSheet = _lastPreview != null && _lastSignature?.StartsWith(sheet.Id + "|") == true;
+		_lastPreview = result;
+		_lastSignature = signature;
+		if (keepView && sameSheet)
+		{
+			_zoom.ReplaceImage(result.Image);
+		}
+		else
+		{
+			_zoom.Image = result.Image;
+		}
+
+		_previewInfo.Text = (result.Real ? "Vista previa de " : "Vista previa (sin cambios) de ") + sheet +
+			(string.IsNullOrEmpty(result.Message) ? "  ·  el modelo no cambia" : "  ·  " + result.Message);
+		RefreshTables();
+		if (!(keepView && sameSheet) && _step == 2)
+		{
+			ZoomToText();
 		}
 	}
 

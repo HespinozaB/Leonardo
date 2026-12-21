@@ -33,6 +33,7 @@ internal static class ModelReader
 	public static ModelInfo Read(Document doc, View activeView)
 	{
 		var info = new ModelInfo { DocumentTitle = doc.Title };
+		ResetIndex(doc);
 		if (activeView is ViewSheet active)
 		{
 			info.ActiveSheetId = active.Id;
@@ -105,13 +106,59 @@ internal static class ModelReader
 		return info;
 	}
 
+	private static Document _indexDoc;
+	private static Dictionary<ElementId, FamilyInstance> _titleBlocks;
+
+	/// <summary>
+	/// Membrete de la hoja. Se usa un índice de todos los membretes por hoja (un solo recorrido del modelo): un colector
+	/// "por vista" en cada hoja es muy lento en modelos con muchos planos.
+	/// </summary>
 	public static FamilyInstance GetTitleBlock(Document doc, ViewSheet sheet)
 	{
-		return new FilteredElementCollector(doc, sheet.Id)
+		if (_titleBlocks == null || !ReferenceEquals(_indexDoc, doc))
+		{
+			ResetIndex(doc);
+		}
+
+		if (_titleBlocks.TryGetValue(sheet.Id, out FamilyInstance tb) && tb.IsValidObject)
+		{
+			return tb;
+		}
+
+		return null;
+	}
+
+	public static void ResetIndex(Document doc)
+	{
+		_indexDoc = doc;
+		_titleBlocks = new Dictionary<ElementId, FamilyInstance>();
+		foreach (FamilyInstance tb in new FilteredElementCollector(doc)
 			.OfCategory(BuiltInCategory.OST_TitleBlocks)
 			.WhereElementIsNotElementType()
-			.OfType<FamilyInstance>()
-			.FirstOrDefault();
+			.OfType<FamilyInstance>())
+		{
+			if (!_titleBlocks.ContainsKey(tb.OwnerViewId))
+			{
+				_titleBlocks.Add(tb.OwnerViewId, tb);
+			}
+		}
+	}
+
+	/// <summary>Elementos de una clase agrupados por la hoja (vista) que los contiene, en un solo recorrido.</summary>
+	public static Dictionary<ElementId, List<T>> ByOwnerView<T>(Document doc) where T : Element
+	{
+		var map = new Dictionary<ElementId, List<T>>();
+		foreach (T e in new FilteredElementCollector(doc).OfClass(typeof(T)).WhereElementIsNotElementType().Cast<T>())
+		{
+			if (!map.TryGetValue(e.OwnerViewId, out List<T> list))
+			{
+				map[e.OwnerViewId] = list = new List<T>();
+			}
+
+			list.Add(e);
+		}
+
+		return map;
 	}
 
 	public static IEnumerable<ElementType> GetArrowheads(Document doc)
