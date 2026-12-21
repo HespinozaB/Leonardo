@@ -102,8 +102,6 @@ internal static class AsBuiltEngine
 
 	private static void ApplyParameters(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
 	{
-		List<Replacement> replacements = s.Replacements().ToList();
-		int replaced = 0;
 		int edited = 0;
 		var failed = new HashSet<string>();
 		var typesDone = new HashSet<ElementId>();
@@ -112,35 +110,7 @@ internal static class AsBuiltEngine
 		{
 			List<(Element Element, ParamScope Scope)> targets = Targets(doc, sheet, typesDone);
 
-			// 1) Reemplazos por valor (R01 → AB, 22/06/2026 → 09/02/2027, EMITIDO PARA APROBACIÓN → As Built).
-			foreach ((Element element, ParamScope _) in targets)
-			{
-				foreach (Parameter p in element.Parameters)
-				{
-					if (replacements.Count == 0 || !ModelReader.IsCandidate(p) || ModelReader.IsYesNo(p))
-					{
-						continue;
-					}
-
-					string current = Normalize(ModelReader.ValueText(p));
-					Replacement match = replacements.FirstOrDefault(r => Normalize(r.OldValue) == current);
-					if (match == null)
-					{
-						continue;
-					}
-
-					if (SetValue(p, match.NewValue ?? string.Empty))
-					{
-						replaced++;
-					}
-					else
-					{
-						failed.Add(p.Definition.Name);
-					}
-				}
-			}
-
-			// 2) Parámetros elegidos (tienen prioridad sobre los reemplazos).
+			// Parámetros elegidos (o seleccionados en el plano).
 			foreach (ParamEdit edit in s.Edits)
 			{
 				Element element = targets.Where(x => x.Scope == edit.Scope).Select(x => x.Element).FirstOrDefault();
@@ -159,11 +129,6 @@ internal static class AsBuiltEngine
 					failed.Add(edit.Name);
 				}
 			}
-		}
-
-		if (replaced > 0)
-		{
-			report.Add($"Valores reemplazados en el membrete: {replaced}.");
 		}
 
 		if (edited > 0)
@@ -224,60 +189,43 @@ internal static class AsBuiltEngine
 	// ───────────────────────────── Revisiones (tabla Rev N° / Fecha / Descripción) ─────────────────────────────
 
 	/// <summary>
-	/// En cada hoja cambia UNA revisión: la que hoy tiene el número actual (o, si no, la descripción o la fecha actual).
-	/// Cada revisión cambiada recibe su propia secuencia con un único valor ("AB"), así no aparecen "ABAB".
+	/// Agrega a las hojas una revisión NUEVA (por ejemplo AB · 09/02/2027 · As Built); las anteriores (R01…) se mantienen.
+	/// Si ya existe una revisión con la misma fecha y descripción (porque ya se aplicó antes) se reutiliza y no se duplica.
+	/// El número sale de una secuencia propia con un único valor ("AB").
 	/// </summary>
 	private static void ApplyRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
 	{
-		if (!s.Replacements().Any())
+		NewRevision n = s.Revision;
+		if (n == null)
 		{
 			return;
 		}
 
-		var matched = new HashSet<ElementId>();
-		foreach (ViewSheet sheet in sheets)
+		string date = n.Date?.Trim() ?? string.Empty;
+		string description = n.Description?.Trim() ?? string.Empty;
+		Revision rev = Revision.GetAllRevisionIds(doc)
+			.Select(id => doc.GetElement(id))
+			.OfType<Revision>()
+			.FirstOrDefault(r => Normalize(r.RevisionDate) == Normalize(date) && Normalize(r.Description) == Normalize(description));
+		bool created = rev == null;
+		if (created)
 		{
-			List<Revision> revisions = sheet.GetAllRevisionIds().Select(id => doc.GetElement(id)).OfType<Revision>().ToList();
-			Revision pick =
-				(IsActive(s.RevNumber) ? revisions.FirstOrDefault(r => Normalize(sheet.GetRevisionNumberOnSheet(r.Id)) == Normalize(s.RevNumber.OldValue)) : null)
-				?? (IsActive(s.RevDescription) ? revisions.FirstOrDefault(r => Normalize(r.Description) == Normalize(s.RevDescription.OldValue)) : null)
-				?? (IsActive(s.RevDate) ? revisions.FirstOrDefault(r => Normalize(r.RevisionDate) == Normalize(s.RevDate.OldValue)) : null);
-			if (pick != null)
-			{
-				matched.Add(pick.Id);
-			}
+			rev = Revision.Create(doc);
+			rev.RevisionDate = date;
+			rev.Description = description;
 		}
 
-		int failed = 0;
-		foreach (ElementId id in matched)
+		if (!string.IsNullOrWhiteSpace(n.Number))
 		{
-			var rev = (Revision)doc.GetElement(id);
 			bool issued = rev.Issued;
 			try
 			{
-			if (issued)
-			{
 				rev.Issued = false;
-			}
-
-			if (IsActive(s.RevDate))
-			{
-				rev.RevisionDate = s.RevDate.NewValue ?? string.Empty;
-			}
-
-			if (IsActive(s.RevDescription))
-			{
-				rev.Description = s.RevDescription.NewValue ?? string.Empty;
-			}
-
-			if (IsActive(s.RevNumber) && !string.IsNullOrWhiteSpace(s.RevNumber.NewValue))
-			{
-				rev.RevisionNumberingSequenceId = GetOrCreateSequence(doc, s.RevNumber.NewValue.Trim(), rev.Id).Id;
-			}
+				rev.RevisionNumberingSequenceId = GetOrCreateSequence(doc, n.Number.Trim(), rev.Id).Id;
 			}
 			catch (Exception)
 			{
-				failed++;
+				report.Add($"No se pudo numerar la revisión como \"{n.Number}\".");
 			}
 			finally
 			{
@@ -285,12 +233,21 @@ internal static class AsBuiltEngine
 			}
 		}
 
-		report.Add(matched.Count == 0
-			? "Revisiones: ninguna tiene los valores actuales elegidos (no se cambió ninguna)."
-			: $"Revisiones cambiadas: {matched.Count - failed} (número, fecha y descripción)" + (failed > 0 ? $"; no se pudo en {failed}." : "."));
-	}
+		int added = 0;
+		foreach (ViewSheet sheet in sheets)
+		{
+			ICollection<ElementId> ids = sheet.GetAdditionalRevisionIds();
+			if (!ids.Contains(rev.Id))
+			{
+				var list = ids.ToList();
+				list.Add(rev.Id);
+				sheet.SetAdditionalRevisionIds(list);
+				added++;
+			}
+		}
 
-	private static bool IsActive(Replacement r) => r != null && !string.IsNullOrWhiteSpace(r.OldValue);
+		report.Add($"Revisión {(created ? "nueva" : "existente")} {n.Number} · {date} · {description} agregada a {added} hoja(s); las anteriores se mantienen.");
+	}
 
 	/// <summary>Secuencia alfanumérica propia de la revisión con un único valor (por ejemplo "AB").</summary>
 	private static RevisionNumberingSequence GetOrCreateSequence(Document doc, string number, ElementId revisionId)

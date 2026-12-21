@@ -72,10 +72,6 @@ internal sealed class ModelInfo
 	public List<ParamInfo> Params = new List<ParamInfo>();
 	public List<ParamInfo> YesNoParams = new List<ParamInfo>();
 
-	/// <summary>Valores que ya existen en el modelo, para elegir el "valor actual" de cada campo de revisión.</summary>
-	public SortedSet<string> RevNumbers = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
-	public SortedSet<string> RevDates = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
-	public SortedSet<string> RevDescriptions = new SortedSet<string>(System.StringComparer.CurrentCultureIgnoreCase);
 
 	/// <summary>Valores del tipo de texto AS-BUILT si ya existe en el modelo (si no, los de la imagen de referencia).</summary>
 	public TextStyleSettings ExistingStyle;
@@ -113,12 +109,12 @@ public sealed class TextStyleSettings
 	}
 }
 
-/// <summary>Cambio por valor (Rev N°, Fecha, Descripción): donde diga OldValue pasa a decir NewValue.</summary>
-public sealed class Replacement
+/// <summary>Revisión nueva que se agrega a las hojas (las anteriores, como R01, se mantienen).</summary>
+public sealed class NewRevision
 {
-	public string Field;
-	public string OldValue;
-	public string NewValue;
+	public string Number;
+	public string Date;
+	public string Description;
 }
 
 /// <summary>Parámetro elegido (o seleccionado en el plano) que pasa a tener un valor nuevo.</summary>
@@ -142,9 +138,8 @@ internal sealed class AsBuiltSettings
 	public List<ElementId> SheetIds = new List<ElementId>();
 
 	// Membrete
-	public Replacement RevNumber;
-	public Replacement RevDate;
-	public Replacement RevDescription;
+	/// <summary>null: no se crea revisión.</summary>
+	public NewRevision Revision;
 	public List<ParamEdit> Edits = new List<ParamEdit>();
 
 	// Etiqueta AS-BUILT
@@ -164,17 +159,6 @@ internal sealed class AsBuiltSettings
 	public bool HideTables;
 	public string TableCriterion = string.Empty;
 	public List<YesNoEdit> YesNo = new List<YesNoEdit>();
-
-	public IEnumerable<Replacement> Replacements()
-	{
-		foreach (Replacement r in new[] { RevNumber, RevDate, RevDescription })
-		{
-			if (r != null && !string.IsNullOrWhiteSpace(r.OldValue))
-			{
-				yield return r;
-			}
-		}
-	}
 
 	public AsBuiltSettings ForSheet(ElementId sheetId)
 	{

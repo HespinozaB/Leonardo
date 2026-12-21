@@ -61,8 +61,6 @@ internal static class ModelReader
 				RevDate = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION_DATE)?.AsString(),
 				RevDescription = sheet.get_Parameter(BuiltInParameter.SHEET_CURRENT_REVISION_DESCRIPTION)?.AsString()
 			});
-			// Solo la revisión vigente (consultar todas las revisiones de cada hoja es lento en modelos grandes).
-			AddValue(info.RevNumbers, info.Sheets[info.Sheets.Count - 1].RevNumber);
 
 			var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 			Collect(sheet, ParamScope.Hoja, parameters, sheetNames, null);
@@ -82,15 +80,6 @@ internal static class ModelReader
 		}
 
 		// Las puntas de flecha se cargan al entrar al paso Etiqueta (recorrer todos los tipos es lento).
-
-		foreach (ElementId id in Revision.GetAllRevisionIds(doc))
-		{
-			if (doc.GetElement(id) is Revision r)
-			{
-				AddValue(info.RevDates, r.RevisionDate);
-				AddValue(info.RevDescriptions, r.Description);
-			}
-		}
 
 		TextNoteType existing = FindTextType(doc, "AS-BUILT");
 		if (existing != null)
@@ -297,14 +286,6 @@ internal static class ModelReader
 		s.Underline = (type.get_Parameter(BuiltInParameter.TEXT_STYLE_UNDERLINE)?.AsInteger() ?? 0) == 1;
 		s.WidthFactor = type.get_Parameter(BuiltInParameter.TEXT_WIDTH_SCALE)?.AsDouble() ?? s.WidthFactor;
 		return s;
-	}
-
-	private static void AddValue(SortedSet<string> set, string value)
-	{
-		if (!string.IsNullOrWhiteSpace(value))
-		{
-			set.Add(value.Trim());
-		}
 	}
 
 	private static double Mm(Parameter p, double fallback) => p == null ? fallback : Math.Round(p.AsDouble() * 304.8, 4);

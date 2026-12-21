@@ -6,6 +6,11 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
+## Novedades 1.5
+* **Nueva revisión en lugar de reemplazar**: el paso Membrete crea una revisión nueva (Rev N° AB · Fecha · Descripción As Built) y la agrega a las hojas marcadas. R01 y las revisiones anteriores se mantienen en la tabla.
+* Si ya existe una revisión con la misma fecha y descripción (por haber aplicado antes), se reutiliza: no se duplica.
+* Ya no se reemplazan valores en los parámetros por coincidencia; otros datos del membrete se cambian con "Elegir más parámetros" o "Seleccionar en el plano".
+
 ## Novedades 1.4 (velocidad con muchos planos)
 * Las posiciones del membrete y las tablas a ocultar se calculan **antes** de cambiar nada. Antes se medía cada hoja después de modificarla, lo que obligaba a Revit a regenerar el modelo una vez por plano (el tiempo crecía muchísimo con varios planos).
 * Etiquetas y tablas se buscan solo en las hojas marcadas (filtro por hoja propietaria), y las etiquetas anteriores se borran de una sola vez.
@@ -24,10 +29,10 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 Abajo siempre: **◀ Atrás · Siguiente ▶ · Cerrar**. Desde el paso 2 la hoja se ve a la derecha (vista previa real: los cambios se aplican en memoria, se exporta la imagen y se deshacen).
 
 1. **Hojas**: marca los planos. Abajo: **Plantilla** (las guardadas), **Importar…** y **Exportar…** la configuración (`.asbuilt.xml`).
-2. **Membrete – Cambio de revisión**: Rev N°, Fecha y Descripción con **valor actual fijo** (se elige de una lista con los valores del modelo; arranca con la revisión vigente de la hoja) → **valor nuevo**.
+2. **Membrete – Nueva revisión**: Rev N°, Fecha y Descripción de la revisión que se **agrega** a las hojas (las anteriores se mantienen).
    * **+ Elegir más parámetros**: agrega otros parámetros del membrete a la lista (se quitan con ✕).
    * **Seleccionar en el plano**: ubica en la hoja dónde se ve cada parámetro (los vacía uno a uno en memoria y compara imágenes; el modelo no cambia) y los dibuja en azul. Encierra con un recuadro o haz clic en los que quieras cambiar: se agregan a la lista (en naranja).
-   * La revisión que hoy tiene el valor actual recibe su propia secuencia con un solo valor ("AB"), así nunca sale "ABAB".
+   * La revisión nueva recibe su propia secuencia con un solo valor ("AB"), así se numera exactamente AB.
 3. **Etiqueta AS-BUILT**: se coloca y se **arrastra libremente** en la hoja; desde la **esquina rosa** se cambia su tamaño (o escribe Tamaño, X, Y). Debajo, el formato del tipo de texto (fuente, color, N/K/S, factor de anchura, borde, fondo, grosor, desfase, flecha, tabulación).
 4. **Ocultar elementos**: nubes de revisión · etiquetas de revisión · **tablas cuyo nombre contenga…** (escribe el criterio o **Elegir en el plano** y haz clic en una tabla; en rojo las que se ocultan y la lista dice cuáles). La tabla de revisiones que vive dentro del membrete no se puede ocultar sola: se vacía (sin título, encabezados ni filas), lo que afecta a las hojas con ese membrete.
 5. **Revisar y aplicar**: resumen + vista previa de todo. **Aplicar** (sigue abierto), **Aplicar y cerrar**, **Cerrar** y **Exportar plantilla…** (queda en `%AppData%\EMASY\AsBuilt\Plantillas` y aparece en el paso 1).

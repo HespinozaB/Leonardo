@@ -4,7 +4,6 @@ using System.Drawing;
 using System.Drawing.Text;
 using System.IO;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Autodesk.Revit.DB;
 using RevitAsBuilt.Commands;
@@ -43,7 +42,6 @@ internal sealed class AsBuiltForm : Form
 	private const int RevRows = 3;
 
 	private static readonly string[] StepNames = { "Hojas", "Membrete", "Etiqueta", "Ocultar", "Revisar y aplicar" };
-	private static readonly Regex DateLike = new Regex(@"^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$");
 	private static readonly Color Accent = Color.FromArgb(0, 102, 204);
 
 	private readonly ModelInfo _info;
@@ -403,7 +401,8 @@ internal sealed class AsBuiltForm : Form
 		var page = new Panel();
 		var note = new Label
 		{
-			Text = "Ubícalo en el plano  →  activa \"Seleccionar en el plano\" y encierra con un recuadro los datos a cambiar.",
+			Text = "Se agrega una revisión nueva a las hojas marcadas; R01 y las anteriores se mantienen.\n" +
+				"Para cambiar otros datos del membrete: \"Seleccionar en el plano\" o \"Elegir más parámetros\".",
 			Dock = DockStyle.Top,
 			Height = 40,
 			ForeColor = Accent
@@ -457,10 +456,11 @@ internal sealed class AsBuiltForm : Form
 		page.Controls.Add(_changes);
 		page.Controls.Add(tools);
 		page.Controls.Add(note);
-		page.Controls.Add(Title("Cambio de revisión"));
+		page.Controls.Add(Title("Nueva revisión"));
 		return page;
 	}
 
+	/// <summary>Filas de la revisión nueva: solo el valor (no hay "valor actual": no se reemplaza nada).</summary>
 	private void AddRevisionRows()
 	{
 		string[] fields = { "Rev N°", "Fecha", "Descripción" };
@@ -468,55 +468,14 @@ internal sealed class AsBuiltForm : Form
 		for (int i = 0; i < RevRows; i++)
 		{
 			int row = _changes.Rows.Add(true, fields[i], null, news[i], string.Empty);
-			_changes.Rows[row].Tag = i;
-			SetCombo(_changes.Rows[row], RevisionCandidates(i));
-			var blank = new DataGridViewTextBoxCell { Value = string.Empty };
-			_changes.Rows[row].Cells[4] = blank;
-			blank.ReadOnly = true;
-		}
-
-		LoadCurrentRevision(ActiveOrFirst());
-	}
-
-	/// <summary>Valores del modelo que se ofrecen como "valor actual" de Rev N°, Fecha y Descripción.</summary>
-	private List<string> RevisionCandidates(int field)
-	{
-		var values = new List<string>(field switch { 0 => _info.RevNumbers, 1 => _info.RevDates, _ => _info.RevDescriptions });
-		foreach (ParamInfo p in _info.Params)
-		{
-			string name = AsBuiltEngine.Normalize(p.Name);
-			foreach (string v in p.Values.Where(v => !string.IsNullOrWhiteSpace(v)))
-			{
-				bool fits = field switch
-				{
-					0 => name.Contains("REV") && v.Length <= 8,
-					1 => DateLike.IsMatch(v.Trim()),
-					_ => name.Contains("DESC") || name.Contains("EMIS") || name.Contains("ESTADO")
-				};
-				if (fits)
-				{
-					values.Add(v.Trim());
-				}
-			}
-		}
-
-		return values.Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
-	}
-
-	/// <summary>Pone como valor actual la revisión vigente de la hoja (lo que hoy muestra el membrete).</summary>
-	private void LoadCurrentRevision(SheetInfo sheet)
-	{
-		string[] current = { sheet?.RevNumber, sheet?.RevDate, sheet?.RevDescription };
-		for (int i = 0; i < RevRows; i++)
-		{
-			DataGridViewRow row = _changes.Rows[i];
-			var cell = (DataGridViewComboBoxCell)row.Cells[2];
-			if (!string.IsNullOrWhiteSpace(current[i]) && !cell.Items.Contains(current[i]))
-			{
-				cell.Items.Insert(0, current[i]);
-			}
-
-			cell.Value = !string.IsNullOrWhiteSpace(current[i]) ? current[i] : cell.Items.Count > 0 ? cell.Items[0] : null;
+			DataGridViewRow r = _changes.Rows[row];
+			r.Tag = i;
+			r.Cells[2] = new DataGridViewTextBoxCell { Value = "nueva revisión" };
+			r.Cells[2].ReadOnly = true;
+			r.Cells[2].Style.ForeColor = Color.Gray;
+			r.Cells[2].Style.Font = new Font(Font, FontStyle.Italic);
+			r.Cells[4] = new DataGridViewTextBoxCell { Value = string.Empty };
+			r.Cells[4].ReadOnly = true;
 		}
 	}
 
@@ -898,9 +857,9 @@ internal sealed class AsBuiltForm : Form
 	{
 		AsBuiltSettings s = BuildSettings();
 		var lines = new List<string> { $"• Hojas: {s.SheetIds.Count}", string.Empty, "MEMBRETE" };
-		foreach (Replacement r in s.Replacements())
+		if (s.Revision != null)
 		{
-			lines.Add($"   {r.Field}:  {r.OldValue}  →  {r.NewValue}");
+			lines.Add($"   Revisión nueva:  {s.Revision.Number}  ·  {s.Revision.Date}  ·  {s.Revision.Description}  (R01 se mantiene)");
 		}
 
 		foreach (ParamEdit e in s.Edits)
@@ -1270,22 +1229,21 @@ internal sealed class AsBuiltForm : Form
 				continue;
 			}
 
-			string old = (row.Cells[2].Value as string ?? string.Empty).Trim();
 			string value = (row.Cells[3].Value as string ?? string.Empty).Trim();
 			if (row.Tag is int field)
 			{
-				var r = new Replacement { Field = (string)row.Cells[1].Value, OldValue = old, NewValue = value };
+				s.Revision ??= new NewRevision();
 				if (field == 0)
 				{
-					s.RevNumber = r;
+					s.Revision.Number = value;
 				}
 				else if (field == 1)
 				{
-					s.RevDate = r;
+					s.Revision.Date = value;
 				}
 				else
 				{
-					s.RevDescription = r;
+					s.Revision.Description = value;
 				}
 			}
 			else if (row.Tag is ParamInfo p)
