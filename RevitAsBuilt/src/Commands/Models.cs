@@ -160,6 +160,9 @@ internal sealed class AsBuiltSettings
 	public bool HideCloudTags = true;
 	public bool HideTables;
 	public string TableCriterion = string.Empty;
+
+	/// <summary>Solo vista previa: dibujar también las vistas de modelo de la hoja (mucho más lento).</summary>
+	public bool PreviewDrawings;
 	public List<YesNoEdit> YesNo = new List<YesNoEdit>();
 
 	public AsBuiltSettings ForSheet(ElementId sheetId)

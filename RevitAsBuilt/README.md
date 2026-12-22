@@ -6,6 +6,12 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
+## Novedades 1.7 (vista previa rápida)
+* La vista previa y "Seleccionar en el plano" ya no dibujan las vistas de modelo de la hoja (plantas, cortes, detalles): se muestran como recuadros grises con su nombre. Es lo que más tiempo tomaba. Marca **"Ver dibujos (lento)"** si quieres verlas.
+* La ventana se pinta completa antes de generar la vista previa (ya no queda a medio dibujar).
+* El título de la ventana muestra la versión (por ejemplo "Membrete As-Built 1.7") para confirmar que la instalación se actualizó.
+* Solo AB en la tabla de revisiones: si la tabla del membrete no se puede filtrar, las nubes de revisiones anteriores de la hoja pasan a la revisión nueva (quedan ocultas), así R01, R02… dejan de aparecer.
+
 ## Novedades 1.6
 * **Ocultar revisiones anteriores (solo dejar la nueva)** reemplaza a "Ocultar nubes" y "Ocultar etiquetas": quita R01, R02… de las hojas marcadas para que la tabla de revisiones muestre solo AB, y oculta nubes y etiquetas de revisión. Si una revisión anterior sigue en la hoja porque tiene nubes, se filtra la tabla de revisiones del membrete para mostrar solo AB (afecta a las hojas con ese membrete).
 * Tablas: el criterio es **"contiene"** (sin importar mayúsculas ni tildes). Se reconocen también leyendas y vistas de dibujo colocadas, y las tablas que Revit no sabe medir aparecen en la lista igualmente.

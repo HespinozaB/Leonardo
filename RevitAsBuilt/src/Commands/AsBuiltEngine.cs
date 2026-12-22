@@ -260,6 +260,8 @@ internal static class AsBuiltEngine
 		public readonly Dictionary<ElementId, ElementId> Current = new Dictionary<ElementId, ElementId>();
 		/// <summary>Tablas de revisiones del membrete de cada hoja.</summary>
 		public readonly Dictionary<ElementId, List<ElementId>> Schedules = new Dictionary<ElementId, List<ElementId>>();
+		/// <summary>Nubes de revisión en la hoja y en sus vistas.</summary>
+		public readonly Dictionary<ElementId, List<ElementId>> Clouds = new Dictionary<ElementId, List<ElementId>>();
 	}
 
 	private static RevisionPlan PlanRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets)
@@ -271,8 +273,14 @@ internal static class AsBuiltEngine
 		}
 
 		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, s.SheetIds);
+		var sheetViews = sheets.ToDictionary(x => x.Id, x => new List<ElementId>(x.GetAllPlacedViews()) { x.Id });
+		Dictionary<ElementId, List<RevisionCloud>> clouds = ModelReader.ByOwnerView<RevisionCloud>(doc,
+			sheetViews.Values.SelectMany(v => v).Distinct().ToList());
 		foreach (ViewSheet sheet in sheets)
 		{
+			plan.Clouds[sheet.Id] = sheetViews[sheet.Id]
+				.SelectMany(v => clouds.TryGetValue(v, out List<RevisionCloud> list) ? list : new List<RevisionCloud>())
+				.Select(c => c.Id).ToList();
 			var additional = new HashSet<ElementId>(sheet.GetAdditionalRevisionIds());
 			plan.FromClouds[sheet.Id] = new HashSet<ElementId>(sheet.GetAllRevisionIds().Where(id => !additional.Contains(id)));
 			plan.Current[sheet.Id] = sheet.GetCurrentRevision();
@@ -298,6 +306,7 @@ internal static class AsBuiltEngine
 		}
 
 		int removedFrom = 0;
+		var needFilter = new List<(ViewSheet Sheet, ElementId Keep)>();
 		var filterTargets = new Dictionary<ElementId, ElementId>();
 		var conflicts = new HashSet<ElementId>();
 		foreach (ViewSheet sheet in sheets)
@@ -318,6 +327,7 @@ internal static class AsBuiltEngine
 
 			if (plan.FromClouds.TryGetValue(sheet.Id, out HashSet<ElementId> clouds) && clouds.Any(id => id != keep))
 			{
+				needFilter.Add((sheet, keep));
 				foreach (ElementId schedule in plan.Schedules[sheet.Id])
 				{
 					if (filterTargets.TryGetValue(schedule, out ElementId other) && other != keep)
@@ -331,17 +341,55 @@ internal static class AsBuiltEngine
 		}
 
 		int filtered = 0;
+		var filteredOk = new HashSet<ElementId>();
 		foreach (KeyValuePair<ElementId, ElementId> entry in filterTargets)
 		{
 			if (!conflicts.Contains(entry.Key) && doc.GetElement(entry.Key) is ViewSchedule schedule
 				&& doc.GetElement(entry.Value) is Revision rev && FilterToRevision(schedule, rev))
 			{
 				filtered++;
+				filteredOk.Add(entry.Key);
+			}
+		}
+
+		// Si la tabla del membrete no se pudo filtrar, las nubes de revisiones anteriores de esa hoja pasan a la revisión
+		// nueva (quedan ocultas): así la hoja deja de "tener" R01, R02…
+		int moved = 0;
+		foreach ((ViewSheet sheet, ElementId keep) in needFilter)
+		{
+			List<ElementId> schedules = plan.Schedules[sheet.Id];
+			if (schedules.Count > 0 && schedules.All(filteredOk.Contains))
+			{
+				continue;
+			}
+
+			foreach (RevisionCloud cloud in plan.Clouds[sheet.Id].Select(id => doc.GetElement(id)).OfType<RevisionCloud>())
+			{
+				if (cloud.RevisionId == keep || !(doc.GetElement(cloud.RevisionId) is Revision old))
+				{
+					continue;
+				}
+
+				bool issued = old.Issued;
+				try
+				{
+					old.Issued = false;
+					cloud.RevisionId = keep;
+					moved++;
+				}
+				catch (Exception)
+				{
+				}
+				finally
+				{
+					old.Issued = issued;
+				}
 			}
 		}
 
 		report.Add($"Revisiones anteriores quitadas de {removedFrom} hoja(s); queda solo la {(newRevision != null ? "nueva" : "actual")}." +
 			(filtered > 0 ? $" {filtered} tabla(s) de revisiones del membrete filtrada(s) porque había nubes de revisiones anteriores (afecta a las hojas con ese membrete)." : string.Empty) +
+			(moved > 0 ? $" {moved} nube(s) de revisiones anteriores pasadas a la revisión nueva." : string.Empty) +
 			(conflicts.Count > 0 ? " Algunas hojas con el mismo membrete tienen revisiones actuales distintas: no se filtró su tabla." : string.Empty));
 	}
 
@@ -900,6 +948,7 @@ internal static class AsBuiltEngine
 		result.AnchorY = anchor.Y;
 		GetExtents(doc, sheet, out result.TbMinX, out result.TbMinY, out _, out _);
 		result.Tables = GetTables(doc, sheet).Select(t => t.Info).ToList();
+		Dictionary<ElementId, Outline> boxes = settings.PreviewDrawings ? null : ModelViewBoxes(doc, sheet);
 
 		using (var group = new TransactionGroup(doc, "EMASY: vista previa As-Built"))
 		{
@@ -925,7 +974,12 @@ internal static class AsBuiltEngine
 			try
 			{
 				ReadOutline(sheet, result);
+				List<(string Name, Outline Box)> hidden = settings.PreviewDrawings ? null : HideModelViews(doc, sheet, boxes);
 				result.Image = ExportSheet(doc, sheet, PreviewPixels(sheet));
+				if (hidden != null)
+				{
+					DrawPlaceholders(result, hidden);
+				}
 			}
 			catch (Exception ex)
 			{
@@ -938,6 +992,104 @@ internal static class AsBuiltEngine
 		}
 
 		return result;
+	}
+
+	// ───────────────────────────── Vista previa rápida ─────────────────────────────
+	// Lo que hace lenta la vista previa es que Revit dibuje las vistas de modelo (plantas, detalles, 3D) al exportar la
+	// imagen. El membrete, las tablas y la etiqueta no dependen de ellas: se ocultan durante la vista previa (se deshace)
+	// y en su lugar se pinta un recuadro gris con el nombre de la vista.
+
+	private static bool IsModelView(View view) =>
+		view != null && view.ViewType != ViewType.Legend && view.ViewType != ViewType.DraftingView && view.ViewType != ViewType.Schedule;
+
+	/// <summary>Vistas de modelo colocadas en la hoja y su recuadro (se mide antes de cambiar nada).</summary>
+	private static Dictionary<ElementId, Outline> ModelViewBoxes(Document doc, ViewSheet sheet)
+	{
+		var map = new Dictionary<ElementId, Outline>();
+		foreach (ElementId id in sheet.GetAllViewports())
+		{
+			if (doc.GetElement(id) is Viewport vp && IsModelView(doc.GetElement(vp.ViewId) as View))
+			{
+				try
+				{
+					map[id] = vp.GetBoxOutline();
+				}
+				catch (Exception)
+				{
+					map[id] = null;
+				}
+			}
+		}
+
+		return map;
+	}
+
+	/// <summary>Oculta en la hoja las vistas de modelo (dentro de un grupo que luego se deshace).</summary>
+	private static List<(string Name, Outline Box)> HideModelViews(Document doc, ViewSheet sheet, Dictionary<ElementId, Outline> boxes)
+	{
+		var hidden = new List<(string, Outline)>();
+		boxes ??= ModelViewBoxes(doc, sheet);
+		var ids = boxes.Keys.Where(id => doc.GetElement(id) is Element e && e.CanBeHidden(sheet)).ToList();
+		if (ids.Count == 0)
+		{
+			return hidden;
+		}
+
+		using (var t = new Transaction(doc, "EMASY: vista previa rápida"))
+		{
+			FailureHandlingOptions options = t.GetFailureHandlingOptions();
+			options.SetFailuresPreprocessor(new SilentWarnings());
+			t.SetFailureHandlingOptions(options);
+			t.Start();
+			sheet.HideElements(ids);
+			t.Commit();
+		}
+
+		foreach (ElementId id in ids)
+		{
+			if (boxes[id] != null && doc.GetElement(id) is Viewport vp && doc.GetElement(vp.ViewId) is View view)
+			{
+				hidden.Add((view.Name, boxes[id]));
+			}
+		}
+
+		return hidden;
+	}
+
+	private static void DrawPlaceholders(PreviewResult r, List<(string Name, Outline Box)> hidden)
+	{
+		if (r.Image == null || hidden.Count == 0 || r.MaxX <= r.MinX || r.MaxY <= r.MinY)
+		{
+			return;
+		}
+
+		double kx = r.Image.Width / (r.MaxX - r.MinX);
+		double ky = r.Image.Height / (r.MaxY - r.MinY);
+		using (Graphics g = Graphics.FromImage(r.Image))
+		using (var fill = new SolidBrush(Color.FromArgb(70, 160, 170, 185)))
+		using (var pen = new Pen(Color.FromArgb(150, 120, 130, 145), 2f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash })
+		using (var font = new Font("Segoe UI", Math.Max(10f, r.Image.Width / 260f)))
+		using (var text = new SolidBrush(Color.FromArgb(200, 90, 100, 115)))
+		{
+			g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+			foreach ((string name, Outline box) in hidden)
+			{
+				var rect = new RectangleF(
+					(float)((box.MinimumPoint.X - r.MinX) * kx),
+					(float)((r.MaxY - box.MaximumPoint.Y) * ky),
+					(float)((box.MaximumPoint.X - box.MinimumPoint.X) * kx),
+					(float)((box.MaximumPoint.Y - box.MinimumPoint.Y) * ky));
+				if (rect.Width < 2 || rect.Height < 2)
+				{
+					continue;
+				}
+
+				g.FillRectangle(fill, rect);
+				g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
+				var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
+				g.DrawString(name, font, text, rect, format);
+			}
+		}
 	}
 
 	private static void ReadOutline(ViewSheet sheet, PreviewResult result)
@@ -989,6 +1141,20 @@ internal static class AsBuiltEngine
 		int[] codes;
 		int width;
 		int height;
+
+		// Sin las vistas de modelo cada exportación es mucho más rápida (el membrete no depende de ellas). Se deshace al final.
+		using var outer = new TransactionGroup(doc, "EMASY: ubicar parámetros (rápido)");
+		outer.Start();
+		try
+		{
+			HideModelViews(doc, sheet, null);
+		}
+		catch (Exception)
+		{
+		}
+
+		try
+		{
 		using (Bitmap baseline = ExportSheet(doc, sheet, size))
 		{
 			width = baseline.Width;
@@ -1037,6 +1203,11 @@ internal static class AsBuiltEngine
 					}
 				}
 			}
+		}
+		}
+		finally
+		{
+			outer.RollBack();
 		}
 
 		// Caja de los píxeles de cada código (código = número del parámetro + 1).

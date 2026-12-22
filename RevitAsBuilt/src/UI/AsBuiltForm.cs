@@ -100,6 +100,7 @@ internal sealed class AsBuiltForm : Form
 
 	// 4 Ocultar
 	private readonly CheckBox _hidePrevious = new CheckBox();
+	private readonly CheckBox _showDrawings = new CheckBox();
 	private readonly CheckBox _hideTables = new CheckBox();
 	private readonly TextBox _tableCriterion = new TextBox();
 	private readonly CheckBox _pickTable = new CheckBox();
@@ -141,7 +142,7 @@ internal sealed class AsBuiltForm : Form
 
 	private void BuildLayout()
 	{
-		Text = "EMASY · Membrete As-Built  —  " + _info.DocumentTitle;
+		Text = $"EMASY · Membrete As-Built {typeof(AsBuiltForm).Assembly.GetName().Version.ToString(2)}  —  " + _info.DocumentTitle;
 		StartPosition = FormStartPosition.CenterScreen;
 		Size = new Size(1400, 860);
 		MinimumSize = new Size(1050, 680);
@@ -300,7 +301,21 @@ internal sealed class AsBuiltForm : Form
 
 		if (step > 0)
 		{
-			EnsurePreview();
+			// Primero se pinta la página nueva y luego se genera la vista previa (así la ventana no queda a medio dibujar).
+			if (IsHandleCreated)
+			{
+				BeginInvoke(new Action(() =>
+				{
+					if (_step == step)
+					{
+						EnsurePreview();
+					}
+				}));
+			}
+			else
+			{
+				EnsurePreview();
+			}
 		}
 	}
 
@@ -997,6 +1012,18 @@ internal sealed class AsBuiltForm : Form
 		var run = SmallButton("⟳ Actualizar", (s, e) => RunPreview(keepView: true));
 		run.Font = new Font(Font, FontStyle.Bold);
 		top.Controls.Add(run);
+		_showDrawings.Text = "Ver dibujos (lento)";
+		_showDrawings.AutoSize = true;
+		_showDrawings.Margin = new Padding(8, 6, 0, 0);
+		_tips.SetToolTip(_showDrawings, "Sin marcar, las vistas de la hoja se muestran como recuadros grises: la vista previa es mucho más rápida.");
+		_showDrawings.CheckedChanged += (s, e) =>
+		{
+			if (_step > 0)
+			{
+				EnsurePreview();
+			}
+		};
+		top.Controls.Add(_showDrawings);
 		_goToText.Text = "Ir a la etiqueta";
 		_goToText.AutoSize = true;
 		_goToText.Margin = new Padding(6, 2, 0, 0);
@@ -1029,6 +1056,7 @@ internal sealed class AsBuiltForm : Form
 	private AsBuiltSettings PreviewSettings()
 	{
 		AsBuiltSettings s = BuildSettings();
+		s.PreviewDrawings = _showDrawings.Checked;
 		if (_step <= 1)
 		{
 			s.PlaceText = false;
@@ -1044,7 +1072,7 @@ internal sealed class AsBuiltForm : Form
 	}
 
 	private string PreviewSignature() =>
-		PreviewSheet?.Id + "|" + Math.Min(_step, 3) + "|" + TemplateStore.Signature(ToTemplate());
+		PreviewSheet?.Id + "|" + Math.Min(_step, 3) + "|" + _showDrawings.Checked + "|" + TemplateStore.Signature(ToTemplate());
 
 	/// <summary>Muestra la vista previa del paso: la toma de la memoria si ya se generó con los mismos ajustes.</summary>
 	private void EnsurePreview()
@@ -1077,7 +1105,7 @@ internal sealed class AsBuiltForm : Form
 		AsBuiltSettings settings = PreviewSettings();
 		Cursor = Cursors.WaitCursor;
 		_previewInfo.Text = "Generando vista previa de " + sheet + "…";
-		_previewInfo.Refresh();
+		Refresh(); // que la ventana se pinte completa antes de que Revit trabaje
 		try
 		{
 			PreviewResult result = _revit.Preview(settings, sheet.Id);
