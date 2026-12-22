@@ -8,7 +8,7 @@
     <PlatformTarget>AnyCPU</PlatformTarget>
     <LangVersion>11.0</LangVersion>
     <Nullable>disable</Nullable>
-    <Version>1.7.0</Version>
+    <Version>1.8.0</Version>
     <Product>EMASY As-Built</Product>
     <Company>EMASY</Company>
     <Description>Instalador de EMASY As-Built para Revit 2024</Description>

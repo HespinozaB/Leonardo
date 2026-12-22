@@ -7,6 +7,7 @@ using System.Windows.Forms;
 namespace RevitAsBuilt.UI;
 
 /// <summary>Recuadro dibujado sobre la hoja (zona de un parámetro, una tabla…). Rect en píxeles de la imagen.</summary>
+#pragma warning disable CS0649 // recuadros opcionales sobre la imagen (hoy no se usan)
 internal sealed class Overlay
 {
 	public RectangleF Rect;

@@ -32,8 +32,8 @@ public class AsBuiltCommand : IExternalCommand
 		// (vista previa, ubicar parámetros y aplicar sin cerrar).
 		var actions = new RevitActions
 		{
-			Preview = (settings, sheetId) => AsBuiltEngine.Preview(doc, settings, sheetId),
-			Locate = (sheetId, candidates, progress) => AsBuiltEngine.LocateParameters(doc, sheetId, candidates, progress),
+			Picture = (sheetId, drawings) => AsBuiltEngine.SheetPicture(doc, sheetId, drawings),
+			Tables = sheetIds => AsBuiltEngine.TableNames(doc, sheetIds),
 			Apply = (settings, progress) => AsBuiltEngine.Apply(doc, settings, out _, progress),
 			Arrowheads = () => ModelReader.GetArrowheads(doc).Select(a => a.Name).Distinct().OrderBy(n => n).ToList()
 		};

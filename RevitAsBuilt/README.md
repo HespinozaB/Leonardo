@@ -6,6 +6,13 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 
 ## Pestañas
 
+## Novedades 1.8 (sin vistas previas automáticas)
+* Ya no se genera ninguna vista previa al pasar de un paso a otro: Membrete, Ocultar y Revisar ocupan toda la ventana y son instantáneos.
+* Etiqueta: se elige un **criterio de ubicación** ("Arriba a la derecha del membrete, a 15 mm del borde" o "Posición libre X, Y desde la esquina inferior izquierda del membrete").
+* **"Ubicar en el plano (opcional)"**: solo si lo activas se genera UNA imagen de la hoja (una vez por hoja, sin aplicar nada) para arrastrar la etiqueta; moverla o cambiar su tamaño ya no vuelve a generar nada.
+* Ocultar: la lista de tablas sale de todas las hojas marcadas sin exportar imágenes (clic en un nombre para tomarlo).
+* Se quitó "Seleccionar en el plano" del paso Membrete (usa "Elegir más parámetros").
+
 ## Novedades 1.7 (vista previa rápida)
 * La vista previa y "Seleccionar en el plano" ya no dibujan las vistas de modelo de la hoja (plantas, cortes, detalles): se muestran como recuadros grises con su nombre. Es lo que más tiempo tomaba. Marca **"Ver dibujos (lento)"** si quieres verlas.
 * La ventana se pinta completa antes de generar la vista previa (ya no queda a medio dibujar).

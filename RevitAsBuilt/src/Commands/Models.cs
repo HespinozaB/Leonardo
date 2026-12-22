@@ -161,8 +161,6 @@ internal sealed class AsBuiltSettings
 	public bool HideTables;
 	public string TableCriterion = string.Empty;
 
-	/// <summary>Solo vista previa: dibujar también las vistas de modelo de la hoja (mucho más lento).</summary>
-	public bool PreviewDrawings;
 	public List<YesNoEdit> YesNo = new List<YesNoEdit>();
 
 	public AsBuiltSettings ForSheet(ElementId sheetId)
@@ -180,17 +178,12 @@ internal sealed class SheetTable
 	public bool IsTitleBlockRevision;
 	/// <summary>"" = tabla de planificación; "leyenda" o "vista de dibujo" para vistas colocadas que hacen de tabla.</summary>
 	public string Kind = string.Empty;
+	/// <summary>En cuántas de las hojas marcadas está.</summary>
+	public int Sheets = 1;
 	public bool HasBox;
 	public double MinX, MinY, MaxX, MaxY;
 
 	public override string ToString() => Name + (IsTitleBlockRevision ? "  (del membrete)" : Kind.Length > 0 ? $"  ({Kind})" : string.Empty);
-}
-
-/// <summary>Zona de la hoja donde se ve el valor de un parámetro (detectada comparando imágenes).</summary>
-internal sealed class ParamLocation
-{
-	public ParamInfo Param;
-	public double MinX, MinY, MaxX, MaxY;
 }
 
 /// <summary>Resultado de la vista previa (calca): imagen de la hoja y cómo pasar de coordenadas de hoja a píxeles.</summary>
@@ -198,25 +191,13 @@ internal sealed class PreviewResult
 {
 	public Bitmap Image;
 
-	/// <summary>true: la imagen ya tiene los cambios aplicados (se aplicaron y se deshicieron).</summary>
-	public bool Real;
-
 	public string Message;
 
 	/// <summary>Extensión de la hoja en pies (coordenadas de papel) que cubre la imagen.</summary>
 	public double MinX, MinY, MaxX, MaxY;
 
-	/// <summary>Esquina inferior izquierda del membrete (pies): origen de la posición libre.</summary>
-	public double TbMinX, TbMinY;
-
-	/// <summary>Punto de inserción del texto (pies).</summary>
-	public double AnchorX, AnchorY;
-
-	/// <summary>Caja del texto AS-BUILT creado (pies), si la vista previa es real.</summary>
-	public bool HasTextBox;
-	public double TextMinX, TextMinY, TextMaxX, TextMaxY;
-
-	public List<SheetTable> Tables = new List<SheetTable>();
+	/// <summary>Esquinas del membrete (pies): la inferior izquierda es el origen de la posición libre.</summary>
+	public double TbMinX, TbMinY, TbMaxX, TbMaxY;
 }
 
 /// <summary>Configuración guardable (importar / exportar / plantilla). Solo valores, nada propio de un modelo.</summary>

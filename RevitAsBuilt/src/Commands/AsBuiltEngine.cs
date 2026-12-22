@@ -931,10 +931,10 @@ internal static class AsBuiltEngine
 	// ───────────────────────────── Vista previa (calca) ─────────────────────────────
 
 	/// <summary>
-	/// Aplica los cambios a una hoja dentro de un grupo de transacciones, exporta la hoja como imagen y deshace todo.
-	/// Así la vista previa muestra exactamente cómo quedará (sin tocar el modelo).
+	/// Imagen de la hoja SIN aplicar nada, solo para ubicar la etiqueta a mano. Las vistas de modelo se ocultan durante
+	/// la exportación (se deshace) y se pintan como recuadros grises, salvo que se pida verlas.
 	/// </summary>
-	public static PreviewResult Preview(Document doc, AsBuiltSettings settings, ElementId sheetId)
+	public static PreviewResult SheetPicture(Document doc, ElementId sheetId, bool drawings)
 	{
 		var result = new PreviewResult();
 		if (!(doc.GetElement(sheetId) is ViewSheet sheet))
@@ -943,38 +943,15 @@ internal static class AsBuiltEngine
 			return result;
 		}
 
-		GetAnchor(doc, sheet, settings, out XYZ anchor, out _, out _);
-		result.AnchorX = anchor.X;
-		result.AnchorY = anchor.Y;
-		GetExtents(doc, sheet, out result.TbMinX, out result.TbMinY, out _, out _);
-		result.Tables = GetTables(doc, sheet).Select(t => t.Info).ToList();
-		Dictionary<ElementId, Outline> boxes = settings.PreviewDrawings ? null : ModelViewBoxes(doc, sheet);
-
-		using (var group = new TransactionGroup(doc, "EMASY: vista previa As-Built"))
+		GetExtents(doc, sheet, out result.TbMinX, out result.TbMinY, out result.TbMaxX, out result.TbMaxY);
+		ReadOutline(sheet, result);
+		Dictionary<ElementId, Outline> boxes = drawings ? null : ModelViewBoxes(doc, sheet);
+		using (var group = new TransactionGroup(doc, "EMASY: imagen de la hoja"))
 		{
 			group.Start();
 			try
 			{
-				Apply(doc, settings.ForSheet(sheetId), out BoundingBoxXYZ box);
-				result.Real = true;
-				if (box != null)
-				{
-					result.HasTextBox = true;
-					result.TextMinX = box.Min.X;
-					result.TextMinY = box.Min.Y;
-					result.TextMaxX = box.Max.X;
-					result.TextMaxY = box.Max.Y;
-				}
-			}
-			catch (Exception ex)
-			{
-				result.Message = "No se pudo simular los cambios: " + ex.Message;
-			}
-
-			try
-			{
-				ReadOutline(sheet, result);
-				List<(string Name, Outline Box)> hidden = settings.PreviewDrawings ? null : HideModelViews(doc, sheet, boxes);
+				List<(string Name, Outline Box)> hidden = drawings ? null : HideModelViews(doc, sheet, boxes);
 				result.Image = ExportSheet(doc, sheet, PreviewPixels(sheet));
 				if (hidden != null)
 				{
@@ -992,6 +969,31 @@ internal static class AsBuiltEngine
 		}
 
 		return result;
+	}
+
+	/// <summary>Tablas de las hojas marcadas (sin medir ni exportar nada: es instantáneo). Se agrupan por nombre.</summary>
+	public static List<SheetTable> TableNames(Document doc, IList<ElementId> sheetIds)
+	{
+		Dictionary<ElementId, List<ScheduleSheetInstance>> schedules = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, sheetIds);
+		Dictionary<ElementId, List<Viewport>> viewports = ModelReader.ByOwnerView<Viewport>(doc, sheetIds);
+		var byName = new Dictionary<string, SheetTable>();
+		foreach (ViewSheet sheet in sheetIds.Select(id => doc.GetElement(id)).OfType<ViewSheet>())
+		{
+			foreach (SheetTable t in GetTables(doc, sheet, schedules, viewports, measure: false).Select(x => x.Info))
+			{
+				string key = t.Name + "|" + t.IsTitleBlockRevision + "|" + t.Kind;
+				if (byName.TryGetValue(key, out SheetTable existing))
+				{
+					existing.Sheets++;
+				}
+				else
+				{
+					byName[key] = t;
+				}
+			}
+		}
+
+		return byName.Values.OrderBy(t => t.IsTitleBlockRevision ? 0 : 1).ThenBy(t => t.Name).ToList();
 	}
 
 	// ───────────────────────────── Vista previa rápida ─────────────────────────────
@@ -1102,186 +1104,6 @@ internal static class AsBuiltEngine
 	}
 
 	// ───────────────────────────── Ubicar parámetros en el plano ─────────────────────────────
-
-	/// <summary>
-	/// Encuentra dónde se ve cada parámetro de texto comparando imágenes de la hoja. En lugar de una exportación por
-	/// parámetro se usan pocas (búsqueda binaria): en la exportación k se vacían los parámetros cuyo número tiene el bit k,
-	/// y cada píxel que cambia "dice" el número del parámetro que lo dibuja. Con 30 parámetros bastan 5 exportaciones.
-	/// Todo se deshace; el modelo no cambia. <paramref name="progress"/> recibe (hechos, total).
-	/// </summary>
-	public static List<ParamLocation> LocateParameters(Document doc, ElementId sheetId, IList<ParamInfo> candidates, Action<int, int> progress)
-	{
-		var found = new List<ParamLocation>();
-		if (!(doc.GetElement(sheetId) is ViewSheet sheet))
-		{
-			return found;
-		}
-
-		var bounds = new PreviewResult();
-		ReadOutline(sheet, bounds);
-		List<(Element Element, ParamScope Scope)> targets = Targets(doc, sheet, null);
-		var work = candidates
-			.Select(c => (Param: c, Parameter: targets.Where(t => t.Scope == c.Scope).Select(t => t.Element.LookupParameter(c.Name)).FirstOrDefault()))
-			.Where(x => x.Parameter != null && x.Parameter.StorageType == StorageType.String && !x.Parameter.IsReadOnly && !string.IsNullOrWhiteSpace(x.Parameter.AsString()))
-			.ToList();
-		if (work.Count == 0)
-		{
-			return found;
-		}
-
-		int bits = 1;
-		while ((1 << bits) <= work.Count)
-		{
-			bits++;
-		}
-
-		const int size = 2400;
-		int total = bits + 1;
-		progress?.Invoke(0, total);
-		int[] codes;
-		int width;
-		int height;
-
-		// Sin las vistas de modelo cada exportación es mucho más rápida (el membrete no depende de ellas). Se deshace al final.
-		using var outer = new TransactionGroup(doc, "EMASY: ubicar parámetros (rápido)");
-		outer.Start();
-		try
-		{
-			HideModelViews(doc, sheet, null);
-		}
-		catch (Exception)
-		{
-		}
-
-		try
-		{
-		using (Bitmap baseline = ExportSheet(doc, sheet, size))
-		{
-			width = baseline.Width;
-			height = baseline.Height;
-			codes = new int[width * height];
-			byte[] basePixels = Pixels(baseline);
-			for (int bit = 0; bit < bits; bit++)
-			{
-				progress?.Invoke(bit + 1, total);
-				using (var group = new TransactionGroup(doc, "EMASY: ubicar parámetros"))
-				{
-					group.Start();
-					try
-					{
-						using (var t = new Transaction(doc, "EMASY: ubicar"))
-						{
-							t.Start();
-							for (int i = 0; i < work.Count; i++)
-							{
-								if (((i + 1) & (1 << bit)) != 0)
-								{
-									work[i].Parameter.Set(string.Empty);
-								}
-							}
-
-							t.Commit();
-						}
-
-						using Bitmap changed = ExportSheet(doc, sheet, size);
-						if (changed.Width == width && changed.Height == height)
-						{
-							byte[] pixels = Pixels(changed);
-							for (int p = 0, k = 0; p < codes.Length; p++, k += 4)
-							{
-								int d = Math.Abs(pixels[k] - basePixels[k]) + Math.Abs(pixels[k + 1] - basePixels[k + 1]) + Math.Abs(pixels[k + 2] - basePixels[k + 2]);
-								if (d > 90)
-								{
-									codes[p] |= 1 << bit;
-								}
-							}
-						}
-					}
-					finally
-					{
-						group.RollBack();
-					}
-				}
-			}
-		}
-		}
-		finally
-		{
-			outer.RollBack();
-		}
-
-		// Caja de los píxeles de cada código (código = número del parámetro + 1).
-		var minX = new int[work.Count + 1];
-		var minY = new int[work.Count + 1];
-		var maxX = new int[work.Count + 1];
-		var maxY = new int[work.Count + 1];
-		var count = new int[work.Count + 1];
-		for (int i = 0; i <= work.Count; i++)
-		{
-			minX[i] = minY[i] = int.MaxValue;
-			maxX[i] = maxY[i] = -1;
-		}
-
-		for (int y = 0, p = 0; y < height; y++)
-		{
-			for (int x = 0; x < width; x++, p++)
-			{
-				int code = codes[p];
-				if (code == 0 || code > work.Count)
-				{
-					continue;
-				}
-
-				count[code]++;
-				minX[code] = Math.Min(minX[code], x);
-				maxX[code] = Math.Max(maxX[code], x);
-				minY[code] = Math.Min(minY[code], y);
-				maxY[code] = Math.Max(maxY[code], y);
-			}
-		}
-
-		double fx = (bounds.MaxX - bounds.MinX) / width;
-		double fy = (bounds.MaxY - bounds.MinY) / height;
-		for (int code = 1; code <= work.Count; code++)
-		{
-			if (count[code] < 3)
-			{
-				continue;
-			}
-
-			found.Add(new ParamLocation
-			{
-				Param = work[code - 1].Param,
-				MinX = bounds.MinX + (minX[code] - 2) * fx,
-				MaxX = bounds.MinX + (maxX[code] + 3) * fx,
-				MaxY = bounds.MaxY - (minY[code] - 2) * fy,
-				MinY = bounds.MaxY - (maxY[code] + 3) * fy
-			});
-		}
-
-		progress?.Invoke(total, total);
-		return found;
-	}
-
-	private static byte[] Pixels(Bitmap bitmap)
-	{
-		var rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
-		BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-		try
-		{
-			var bytes = new byte[bitmap.Width * bitmap.Height * 4];
-			for (int y = 0; y < bitmap.Height; y++)
-			{
-				Marshal.Copy(data.Scan0 + y * data.Stride, bytes, y * bitmap.Width * 4, bitmap.Width * 4);
-			}
-
-			return bytes;
-		}
-		finally
-		{
-			bitmap.UnlockBits(data);
-		}
-	}
 
 	/// <summary>Resolución de la vista previa: ~4,5 px por mm de papel (nítida al hacer zoom), entre 3600 y 6000 px.</summary>
 	private static int PreviewPixels(ViewSheet sheet)
