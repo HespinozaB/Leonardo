@@ -29,9 +29,8 @@ public class App : IExternalApplication
 			Assembly.GetExecutingAssembly().Location,
 			"RevitAsBuilt.Commands.AsBuiltCommand")
 		{
-			ToolTip = "Pasa los planos a As-Built: cambia los parámetros del membrete (R01 → AB, fecha, descripción), " +
-				"coloca el texto AS-BUILT con su tipo, oculta la tabla de control de cambios y las nubes de revisión. " +
-				"Incluye vista previa (calca) antes de aplicar.",
+			ToolTip = "Pasa los planos a As-Built: agrega la revisión AB (fecha y descripción), deja solo esa en la tabla de " +
+				"revisiones, cambia otros parámetros del membrete y oculta tablas por nombre.",
 			LargeImage = LoadIcon("RevitAsBuilt.asbuilt32.b64"),
 			Image = LoadIcon("RevitAsBuilt.asbuilt16.b64"),
 			AvailabilityClassName = "RevitAsBuilt.Commands.AsBuiltAvailability"

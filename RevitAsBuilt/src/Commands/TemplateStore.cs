@@ -53,7 +53,7 @@ internal static class TemplateStore
 		return (AsBuiltTemplate)serializer.Deserialize(stream);
 	}
 
-	/// <summary>Texto que identifica la configuración (para saber si la vista previa quedó desactualizada).</summary>
+	/// <summary>Texto que identifica la configuración (para comparar plantillas).</summary>
 	public static string Signature(AsBuiltTemplate template)
 	{
 		var serializer = new XmlSerializer(typeof(AsBuiltTemplate));

@@ -1,32 +1,21 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Globalization;
-using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using Autodesk.Revit.DB;
-using Color = System.Drawing.Color;
-using Image = System.Drawing.Image;
-using Rectangle = System.Drawing.Rectangle;
 
 namespace RevitAsBuilt.Commands;
 
-/// <summary>Aplica los cambios As-Built al modelo, genera la vista previa (calca) y ubica los parámetros en el plano.</summary>
+/// <summary>Aplica los cambios As-Built al modelo: revisión nueva, parámetros del membrete y ocultar revisiones/tablas.</summary>
 internal static class AsBuiltEngine
 {
-	private const double MmToFeet = 1.0 / 304.8;
-
 	private const string SequencePrefix = "EMASY As-Built ";
 
 	/// <summary>Aplica todo en una sola transacción (Ctrl+Z lo deshace). Devuelve el resumen.</summary>
-	public static List<string> Apply(Document doc, AsBuiltSettings s, out BoundingBoxXYZ firstTextBox, Action<string> progress = null)
+	public static List<string> Apply(Document doc, AsBuiltSettings s, Action<string> progress = null)
 	{
 		var report = new List<string>();
-		firstTextBox = null;
-		var createdNotes = new List<TextNote>();
 		var clock = System.Diagnostics.Stopwatch.StartNew();
 		var times = new List<string>();
 		void Lap(string name)
@@ -41,17 +30,7 @@ internal static class AsBuiltEngine
 
 		// Todo lo que necesita "medir" la hoja se calcula ANTES de cambiar nada: medir después de un cambio obliga a
 		// Revit a regenerar el modelo, y hacerlo hoja por hoja era lo que volvía lento el proceso con muchos planos.
-		var anchors = new Dictionary<ElementId, (XYZ Point, HorizontalTextAlignment H, VerticalTextAlignment V)>();
-		Step($"Midiendo {sheets.Count} hoja(s)…");
-		if (s.PlaceText)
-		{
-			foreach (ViewSheet sheet in sheets)
-			{
-				GetAnchor(doc, sheet, s, out XYZ point, out HorizontalTextAlignment h, out VerticalTextAlignment v);
-				anchors[sheet.Id] = (point, h, v);
-			}
-		}
-
+		Step($"Leyendo {sheets.Count} hoja(s)…");
 		TablePlan tables = PlanTables(doc, s, sheets);
 		RevisionPlan revisions = PlanRevisions(doc, s, sheets);
 		Lap("medir");
@@ -63,7 +42,6 @@ internal static class AsBuiltEngine
 			t.SetFailureHandlingOptions(options);
 			t.Start();
 
-			// La revisión se procesa antes que los parámetros: se busca por el número que la hoja muestra ahora (R01).
 			Step("Revisiones…");
 			Revision newRevision = ApplyRevisions(doc, s, sheets, report);
 			ApplyPreviousRevisions(doc, s, sheets, newRevision, revisions, report);
@@ -72,31 +50,15 @@ internal static class AsBuiltEngine
 			ApplyParameters(doc, s, sheets, report);
 			Lap("parámetros");
 			Step("Ocultando elementos…");
-			ApplyYesNo(doc, s, sheets, report);
 			ApplyClouds(doc, s, sheets, report);
 			ApplyTables(doc, s, tables, report);
-
 			Lap("ocultar");
-			Step("Colocando la etiqueta…");
-			if (s.PlaceText && !string.IsNullOrWhiteSpace(s.Text))
-			{
-				TextNoteType type = EnsureTextType(doc, s.Style, report);
-				createdNotes = PlaceText(doc, s, sheets, type, anchors, report);
-			}
-
-			Lap("etiqueta");
 			Step("Guardando y regenerando el modelo…");
 			t.Commit();
 			Lap("guardar");
 		}
 
 		report.Add("Tiempos: " + string.Join(" · ", times));
-
-		if (createdNotes.Count > 0 && createdNotes[0].IsValidObject)
-		{
-			firstTextBox = createdNotes[0].get_BoundingBox(doc.GetElement(createdNotes[0].OwnerViewId) as View);
-		}
-
 		return report;
 	}
 
@@ -472,32 +434,6 @@ internal static class AsBuiltEngine
 
 	// ───────────────────────────── Ocultar ─────────────────────────────
 
-	private static void ApplyYesNo(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
-	{
-		if (s.YesNo.Count == 0)
-		{
-			return;
-		}
-
-		int count = 0;
-		var typesDone = new HashSet<ElementId>();
-		foreach (ViewSheet sheet in sheets)
-		{
-			List<(Element Element, ParamScope Scope)> targets = Targets(doc, sheet, typesDone);
-			foreach (YesNoEdit edit in s.YesNo)
-			{
-				Element element = targets.Where(x => x.Scope == edit.Scope).Select(x => x.Element).FirstOrDefault();
-				Parameter p = element?.LookupParameter(edit.Name);
-				if (p != null && !p.IsReadOnly && p.StorageType == StorageType.Integer && p.Set(edit.Value ? 1 : 0))
-				{
-					count++;
-				}
-			}
-		}
-
-		report.Add($"Visibilidad del membrete (Sí/No) cambiada: {count}.");
-	}
-
 	/// <summary>Nubes y etiquetas de revisión: por la propiedad "Mostrar" de cada revisión y por categoría en las vistas.</summary>
 	private static void ApplyClouds(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, List<string> report)
 	{
@@ -600,16 +536,12 @@ internal static class AsBuiltEngine
 
 	/// <summary>
 	/// Tablas de la hoja: tablas de planificación (también la de revisiones del membrete) y leyendas o vistas de dibujo
-	/// colocadas, que a menudo hacen de tabla. Las que Revit no sabe medir se listan igual (sin recuadro en el plano).
+	/// colocadas, que a menudo hacen de tabla. Solo se leen nombres: no se mide nada (es instantáneo).
 	/// </summary>
 	public static List<(Element Element, SheetTable Info)> GetTables(Document doc, ViewSheet sheet,
-		Dictionary<ElementId, List<ScheduleSheetInstance>> schedules = null, Dictionary<ElementId, List<Viewport>> viewports = null,
-		bool measure = true)
+		Dictionary<ElementId, List<ScheduleSheetInstance>> schedules, Dictionary<ElementId, List<Viewport>> viewports)
 	{
 		var list = new List<(Element, SheetTable)>();
-		schedules ??= ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, new[] { sheet.Id });
-		viewports ??= ModelReader.ByOwnerView<Viewport>(doc, new[] { sheet.Id });
-
 		if (schedules.TryGetValue(sheet.Id, out List<ScheduleSheetInstance> instances))
 		{
 			foreach (ScheduleSheetInstance inst in instances)
@@ -620,26 +552,7 @@ internal static class AsBuiltEngine
 					name = vs.Name;
 				}
 
-				// Medir solo para la vista previa: al aplicar no hace falta y obligaría a regenerar.
-				BoundingBoxXYZ box = null;
-				if (measure)
-				{
-					try
-					{
-						box = inst.get_BoundingBox(sheet);
-					}
-					catch (Exception)
-					{
-					}
-				}
-
-				var info = new SheetTable { Name = name ?? "(tabla)", IsTitleBlockRevision = inst.IsTitleblockRevisionSchedule };
-				if (box != null)
-				{
-					SetBox(info, box.Min.X, box.Min.Y, box.Max.X, box.Max.Y);
-				}
-
-				list.Add((inst, info));
+				list.Add((inst, new SheetTable { Name = name ?? "(tabla)", IsTitleBlockRevision = inst.IsTitleblockRevisionSchedule }));
 			}
 		}
 
@@ -647,38 +560,14 @@ internal static class AsBuiltEngine
 		{
 			foreach (Viewport vp in vps)
 			{
-				if (!(doc.GetElement(vp.ViewId) is View view) || (view.ViewType != ViewType.Legend && view.ViewType != ViewType.DraftingView))
+				if (doc.GetElement(vp.ViewId) is View view && (view.ViewType == ViewType.Legend || view.ViewType == ViewType.DraftingView))
 				{
-					continue;
+					list.Add((vp, new SheetTable { Name = view.Name, Kind = view.ViewType == ViewType.Legend ? "leyenda" : "vista de dibujo" }));
 				}
-
-				var info = new SheetTable { Name = view.Name, Kind = view.ViewType == ViewType.Legend ? "leyenda" : "vista de dibujo" };
-				if (measure)
-				{
-					try
-					{
-						Outline o = vp.GetBoxOutline();
-						SetBox(info, o.MinimumPoint.X, o.MinimumPoint.Y, o.MaximumPoint.X, o.MaximumPoint.Y);
-					}
-					catch (Exception)
-					{
-					}
-				}
-
-				list.Add((vp, info));
 			}
 		}
 
 		return list;
-	}
-
-	private static void SetBox(SheetTable t, double minX, double minY, double maxX, double maxY)
-	{
-		t.HasBox = maxX > minX && maxY > minY;
-		t.MinX = minX;
-		t.MinY = minY;
-		t.MaxX = maxX;
-		t.MaxY = maxY;
 	}
 
 	public static bool MatchesCriterion(string tableName, string criterion) =>
@@ -704,7 +593,7 @@ internal static class AsBuiltEngine
 		Dictionary<ElementId, List<Viewport>> viewports = ModelReader.ByOwnerView<Viewport>(doc, s.SheetIds);
 		foreach (ViewSheet sheet in sheets)
 		{
-			foreach ((Element inst, SheetTable info) in GetTables(doc, sheet, index, viewports, measure: false))
+			foreach ((Element inst, SheetTable info) in GetTables(doc, sheet, index, viewports))
 			{
 				if (!MatchesCriterion(info.Name, s.TableCriterion))
 				{
@@ -786,191 +675,6 @@ internal static class AsBuiltEngine
 		return false;
 	}
 
-	// ───────────────────────────── Texto AS-BUILT ─────────────────────────────
-
-	public static TextNoteType EnsureTextType(Document doc, TextStyleSettings st, List<string> report)
-	{
-		string name = string.IsNullOrWhiteSpace(st.TypeName) ? "AS-BUILT" : st.TypeName.Trim();
-		TextNoteType type = ModelReader.FindTextType(doc, name);
-		bool created = false;
-		if (type == null)
-		{
-			var baseType = doc.GetElement(doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType)) as TextNoteType
-				?? new FilteredElementCollector(doc).OfClass(typeof(TextNoteType)).Cast<TextNoteType>().First();
-			type = (TextNoteType)baseType.Duplicate(name);
-			created = true;
-		}
-
-		Set(type, BuiltInParameter.LINE_COLOR, st.ColorR | (st.ColorG << 8) | (st.ColorB << 16));
-		Set(type, BuiltInParameter.LINE_PEN, st.LineWeight);
-		Set(type, BuiltInParameter.TEXT_BACKGROUND, st.Transparent ? 1 : 0);
-		Set(type, BuiltInParameter.TEXT_BOX_VISIBILITY, st.ShowBorder ? 1 : 0);
-		Set(type, BuiltInParameter.LEADER_OFFSET_SHEET, st.LeaderOffsetMm * MmToFeet);
-		Parameter arrowParam = type.get_Parameter(BuiltInParameter.LEADER_ARROWHEAD);
-		string currentArrow = arrowParam == null ? null : (doc.GetElement(arrowParam.AsElementId()) as ElementType)?.Name;
-		if (!string.IsNullOrWhiteSpace(st.ArrowheadName) && !string.Equals(currentArrow, st.ArrowheadName, StringComparison.OrdinalIgnoreCase))
-		{
-			ElementType arrow = ModelReader.GetArrowheads(doc).FirstOrDefault(a => string.Equals(a.Name, st.ArrowheadName, StringComparison.OrdinalIgnoreCase));
-			if (arrow != null)
-			{
-				type.get_Parameter(BuiltInParameter.LEADER_ARROWHEAD)?.Set(arrow.Id);
-			}
-		}
-
-		if (!string.IsNullOrWhiteSpace(st.Font))
-		{
-			type.get_Parameter(BuiltInParameter.TEXT_FONT)?.Set(st.Font.Trim());
-		}
-
-		Set(type, BuiltInParameter.TEXT_SIZE, st.SizeMm * MmToFeet);
-		Set(type, BuiltInParameter.TEXT_TAB_SIZE, st.TabMm * MmToFeet);
-		Set(type, BuiltInParameter.TEXT_STYLE_BOLD, st.Bold ? 1 : 0);
-		Set(type, BuiltInParameter.TEXT_STYLE_ITALIC, st.Italic ? 1 : 0);
-		Set(type, BuiltInParameter.TEXT_STYLE_UNDERLINE, st.Underline ? 1 : 0);
-		Set(type, BuiltInParameter.TEXT_WIDTH_SCALE, st.WidthFactor);
-
-		report.Add($"Tipo de texto \"{name}\" {(created ? "creado" : "actualizado")} ({st.SizeMm:0.##} mm).");
-		return type;
-	}
-
-	private static void Set(Element e, BuiltInParameter bip, int value)
-	{
-		Parameter p = e.get_Parameter(bip);
-		if (p != null && !p.IsReadOnly)
-		{
-			p.Set(value);
-		}
-	}
-
-	private static void Set(Element e, BuiltInParameter bip, double value)
-	{
-		Parameter p = e.get_Parameter(bip);
-		if (p != null && !p.IsReadOnly)
-		{
-			p.Set(value);
-		}
-	}
-
-	private static List<TextNote> PlaceText(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, TextNoteType type,
-		Dictionary<ElementId, (XYZ Point, HorizontalTextAlignment H, VerticalTextAlignment V)> anchors, List<string> report)
-	{
-		var notes = new List<TextNote>();
-		int removed = 0;
-		int failed = 0;
-		if (s.ReplaceExistingText)
-		{
-			// Un solo borrado para todas las hojas.
-			var old = ModelReader.ByOwnerView<TextNote>(doc, s.SheetIds).Values
-				.SelectMany(l => l)
-				.Where(n => n.GetTypeId() == type.Id)
-				.Select(n => n.Id)
-				.ToList();
-			if (old.Count > 0)
-			{
-				doc.Delete(old);
-				removed = old.Count;
-			}
-		}
-
-		foreach (ViewSheet sheet in sheets)
-		{
-			try
-			{
-				(XYZ point, HorizontalTextAlignment h, VerticalTextAlignment v) = anchors[sheet.Id];
-				var options = new TextNoteOptions(type.Id) { HorizontalAlignment = h, VerticalAlignment = v, KeepRotatedTextReadable = true };
-				notes.Add(TextNote.Create(doc, sheet.Id, point, s.Text.Trim(), options));
-			}
-			catch (Exception)
-			{
-				failed++;
-			}
-		}
-
-		report.Add($"Etiqueta \"{s.Text.Trim()}\" colocada en {notes.Count} hoja(s)" + (removed > 0 ? $" (reemplazó {removed})" : string.Empty) +
-			(failed > 0 ? $"; no se pudo en {failed}." : "."));
-		return notes;
-	}
-
-	/// <summary>Punto de inserción: libre (desde la esquina inferior izquierda del membrete) o arriba a la derecha.</summary>
-	public static void GetAnchor(Document doc, ViewSheet sheet, AsBuiltSettings s, out XYZ point, out HorizontalTextAlignment h, out VerticalTextAlignment v)
-	{
-		GetExtents(doc, sheet, out double minX, out double minY, out double maxX, out double maxY);
-		if (s.Anchor == TextAnchor.Libre)
-		{
-			point = new XYZ(minX + s.XMm * MmToFeet, minY + s.YMm * MmToFeet, 0);
-			h = HorizontalTextAlignment.Left;
-			v = VerticalTextAlignment.Top;
-			return;
-		}
-
-		point = new XYZ(maxX - 15 * MmToFeet, maxY - 15 * MmToFeet, 0);
-		h = HorizontalTextAlignment.Right;
-		v = VerticalTextAlignment.Top;
-	}
-
-	/// <summary>Extensión del membrete en la hoja (si no hay membrete, la de la hoja).</summary>
-	public static void GetExtents(Document doc, ViewSheet sheet, out double minX, out double minY, out double maxX, out double maxY)
-	{
-		BoundingBoxXYZ box = ModelReader.GetTitleBlock(doc, sheet)?.get_BoundingBox(sheet);
-		if (box != null)
-		{
-			minX = box.Min.X;
-			minY = box.Min.Y;
-			maxX = box.Max.X;
-			maxY = box.Max.Y;
-			return;
-		}
-
-		BoundingBoxUV outline = sheet.Outline;
-		minX = outline.Min.U;
-		minY = outline.Min.V;
-		maxX = outline.Max.U;
-		maxY = outline.Max.V;
-	}
-
-	// ───────────────────────────── Vista previa (calca) ─────────────────────────────
-
-	/// <summary>
-	/// Imagen de la hoja SIN aplicar nada, solo para ubicar la etiqueta a mano. Las vistas de modelo se ocultan durante
-	/// la exportación (se deshace) y se pintan como recuadros grises, salvo que se pida verlas.
-	/// </summary>
-	public static PreviewResult SheetPicture(Document doc, ElementId sheetId, bool drawings)
-	{
-		var result = new PreviewResult();
-		if (!(doc.GetElement(sheetId) is ViewSheet sheet))
-		{
-			result.Message = "Elige una hoja.";
-			return result;
-		}
-
-		GetExtents(doc, sheet, out result.TbMinX, out result.TbMinY, out result.TbMaxX, out result.TbMaxY);
-		ReadOutline(sheet, result);
-		Dictionary<ElementId, Outline> boxes = drawings ? null : ModelViewBoxes(doc, sheet);
-		using (var group = new TransactionGroup(doc, "EMASY: imagen de la hoja"))
-		{
-			group.Start();
-			try
-			{
-				List<(string Name, Outline Box)> hidden = drawings ? null : HideModelViews(doc, sheet, boxes);
-				result.Image = ExportSheet(doc, sheet, PreviewPixels(sheet));
-				if (hidden != null)
-				{
-					DrawPlaceholders(result, hidden);
-				}
-			}
-			catch (Exception ex)
-			{
-				result.Message = "No se pudo exportar la imagen de la hoja: " + ex.Message;
-			}
-			finally
-			{
-				group.RollBack();
-			}
-		}
-
-		return result;
-	}
-
 	/// <summary>Tablas de las hojas marcadas (sin medir ni exportar nada: es instantáneo). Se agrupan por nombre.</summary>
 	public static List<SheetTable> TableNames(Document doc, IList<ElementId> sheetIds)
 	{
@@ -979,7 +683,7 @@ internal static class AsBuiltEngine
 		var byName = new Dictionary<string, SheetTable>();
 		foreach (ViewSheet sheet in sheetIds.Select(id => doc.GetElement(id)).OfType<ViewSheet>())
 		{
-			foreach (SheetTable t in GetTables(doc, sheet, schedules, viewports, measure: false).Select(x => x.Info))
+			foreach (SheetTable t in GetTables(doc, sheet, schedules, viewports).Select(x => x.Info))
 			{
 				string key = t.Name + "|" + t.IsTitleBlockRevision + "|" + t.Kind;
 				if (byName.TryGetValue(key, out SheetTable existing))
@@ -994,169 +698,6 @@ internal static class AsBuiltEngine
 		}
 
 		return byName.Values.OrderBy(t => t.IsTitleBlockRevision ? 0 : 1).ThenBy(t => t.Name).ToList();
-	}
-
-	// ───────────────────────────── Vista previa rápida ─────────────────────────────
-	// Lo que hace lenta la vista previa es que Revit dibuje las vistas de modelo (plantas, detalles, 3D) al exportar la
-	// imagen. El membrete, las tablas y la etiqueta no dependen de ellas: se ocultan durante la vista previa (se deshace)
-	// y en su lugar se pinta un recuadro gris con el nombre de la vista.
-
-	private static bool IsModelView(View view) =>
-		view != null && view.ViewType != ViewType.Legend && view.ViewType != ViewType.DraftingView && view.ViewType != ViewType.Schedule;
-
-	/// <summary>Vistas de modelo colocadas en la hoja y su recuadro (se mide antes de cambiar nada).</summary>
-	private static Dictionary<ElementId, Outline> ModelViewBoxes(Document doc, ViewSheet sheet)
-	{
-		var map = new Dictionary<ElementId, Outline>();
-		foreach (ElementId id in sheet.GetAllViewports())
-		{
-			if (doc.GetElement(id) is Viewport vp && IsModelView(doc.GetElement(vp.ViewId) as View))
-			{
-				try
-				{
-					map[id] = vp.GetBoxOutline();
-				}
-				catch (Exception)
-				{
-					map[id] = null;
-				}
-			}
-		}
-
-		return map;
-	}
-
-	/// <summary>Oculta en la hoja las vistas de modelo (dentro de un grupo que luego se deshace).</summary>
-	private static List<(string Name, Outline Box)> HideModelViews(Document doc, ViewSheet sheet, Dictionary<ElementId, Outline> boxes)
-	{
-		var hidden = new List<(string, Outline)>();
-		boxes ??= ModelViewBoxes(doc, sheet);
-		var ids = boxes.Keys.Where(id => doc.GetElement(id) is Element e && e.CanBeHidden(sheet)).ToList();
-		if (ids.Count == 0)
-		{
-			return hidden;
-		}
-
-		using (var t = new Transaction(doc, "EMASY: vista previa rápida"))
-		{
-			FailureHandlingOptions options = t.GetFailureHandlingOptions();
-			options.SetFailuresPreprocessor(new SilentWarnings());
-			t.SetFailureHandlingOptions(options);
-			t.Start();
-			sheet.HideElements(ids);
-			t.Commit();
-		}
-
-		foreach (ElementId id in ids)
-		{
-			if (boxes[id] != null && doc.GetElement(id) is Viewport vp && doc.GetElement(vp.ViewId) is View view)
-			{
-				hidden.Add((view.Name, boxes[id]));
-			}
-		}
-
-		return hidden;
-	}
-
-	private static void DrawPlaceholders(PreviewResult r, List<(string Name, Outline Box)> hidden)
-	{
-		if (r.Image == null || hidden.Count == 0 || r.MaxX <= r.MinX || r.MaxY <= r.MinY)
-		{
-			return;
-		}
-
-		double kx = r.Image.Width / (r.MaxX - r.MinX);
-		double ky = r.Image.Height / (r.MaxY - r.MinY);
-		using (Graphics g = Graphics.FromImage(r.Image))
-		using (var fill = new SolidBrush(Color.FromArgb(70, 160, 170, 185)))
-		using (var pen = new Pen(Color.FromArgb(150, 120, 130, 145), 2f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dash })
-		using (var font = new Font("Segoe UI", Math.Max(10f, r.Image.Width / 260f)))
-		using (var text = new SolidBrush(Color.FromArgb(200, 90, 100, 115)))
-		{
-			g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-			foreach ((string name, Outline box) in hidden)
-			{
-				var rect = new RectangleF(
-					(float)((box.MinimumPoint.X - r.MinX) * kx),
-					(float)((r.MaxY - box.MaximumPoint.Y) * ky),
-					(float)((box.MaximumPoint.X - box.MinimumPoint.X) * kx),
-					(float)((box.MaximumPoint.Y - box.MinimumPoint.Y) * ky));
-				if (rect.Width < 2 || rect.Height < 2)
-				{
-					continue;
-				}
-
-				g.FillRectangle(fill, rect);
-				g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
-				var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter };
-				g.DrawString(name, font, text, rect, format);
-			}
-		}
-	}
-
-	private static void ReadOutline(ViewSheet sheet, PreviewResult result)
-	{
-		BoundingBoxUV outline = sheet.Outline;
-		result.MinX = outline.Min.U;
-		result.MinY = outline.Min.V;
-		result.MaxX = outline.Max.U;
-		result.MaxY = outline.Max.V;
-	}
-
-	// ───────────────────────────── Ubicar parámetros en el plano ─────────────────────────────
-
-	/// <summary>Resolución de la vista previa: ~4,5 px por mm de papel (nítida al hacer zoom), entre 3600 y 6000 px.</summary>
-	private static int PreviewPixels(ViewSheet sheet)
-	{
-		BoundingBoxUV o = sheet.Outline;
-		double widthMm = (o.Max.U - o.Min.U) * 304.8;
-		return (int)Math.Max(3600, Math.Min(5200, widthMm * 4.2));
-	}
-
-	private static Bitmap ExportSheet(Document doc, ViewSheet sheet, int pixels)
-	{
-		string folder = Path.Combine(Path.GetTempPath(), "EMASY-AsBuilt", Guid.NewGuid().ToString("N"));
-		Directory.CreateDirectory(folder);
-		try
-		{
-			var options = new ImageExportOptions
-			{
-				ExportRange = ExportRange.SetOfViews,
-				FilePath = Path.Combine(folder, "preview"),
-				FitDirection = FitDirectionType.Horizontal,
-				HLRandWFViewsFileType = ImageFileType.PNG,
-				ShadowViewsFileType = ImageFileType.PNG,
-				ImageResolution = ImageResolution.DPI_300,
-				ZoomType = ZoomFitType.FitToPage,
-				PixelSize = pixels
-			};
-			options.SetViewsAndSheets(new List<ElementId> { sheet.Id });
-			doc.ExportImage(options);
-
-			string file = Directory.GetFiles(folder, "*.png").FirstOrDefault() ?? throw new InvalidOperationException("Revit no generó la imagen.");
-			using (FileStream stream = File.OpenRead(file))
-			using (var image = Image.FromStream(stream))
-			{
-				var bmp = new Bitmap(image.Width, image.Height, PixelFormat.Format32bppArgb);
-				using (Graphics g = Graphics.FromImage(bmp))
-				{
-					g.Clear(Color.White);
-					g.DrawImage(image, 0, 0, image.Width, image.Height);
-				}
-
-				return bmp;
-			}
-		}
-		finally
-		{
-			try
-			{
-				Directory.Delete(folder, true);
-			}
-			catch (Exception)
-			{
-			}
-		}
 	}
 
 	// ───────────────────────────── Utilidades ─────────────────────────────

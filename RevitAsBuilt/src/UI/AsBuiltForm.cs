@@ -25,25 +25,20 @@ namespace RevitAsBuilt.UI;
 /// <summary>Callbacks hacia Revit (se ejecutan en el contexto del comando, con la ventana abierta).</summary>
 internal sealed class RevitActions
 {
-	/// <summary>Imagen de la hoja sin aplicar nada (sheetId, ver dibujos).</summary>
-	public Func<ElementId, bool, PreviewResult> Picture;
 	/// <summary>Tablas de las hojas (sin exportar nada).</summary>
 	public Func<IList<ElementId>, List<SheetTable>> Tables;
 	public Func<AsBuiltSettings, Action<string>, List<string>> Apply;
-	public Func<List<string>> Arrowheads;
 }
 
 /// <summary>
-/// Asistente en 5 pasos: 1 Hojas · 2 Membrete · 3 Etiqueta · 4 Ocultar · 5 Revisar y aplicar.
-/// No se genera ninguna vista previa automática (es lo que tomaba tiempo): solo en el paso Etiqueta, y solo si se
-/// pulsa "Ubicar en el plano", se exporta una imagen de la hoja una vez para arrastrar la etiqueta.
+/// Asistente en 4 pasos: 1 Hojas · 2 Membrete · 3 Ocultar · 4 Revisar y aplicar.
+/// Sin vistas previas ni etiqueta: nada exporta imágenes, todo es inmediato.
 /// </summary>
 internal sealed class AsBuiltForm : Form
 {
-	private const double MmPerFoot = 304.8;
 	private const int RevRows = 3;
 
-	private static readonly string[] StepNames = { "Hojas", "Membrete", "Etiqueta", "Ocultar", "Revisar y aplicar" };
+	private static readonly string[] StepNames = { "Hojas", "Membrete", "Ocultar", "Revisar y aplicar" };
 	private static readonly Color Accent = Color.FromArgb(0, 102, 204);
 
 	private readonly ModelInfo _info;
@@ -54,8 +49,8 @@ internal sealed class AsBuiltForm : Form
 
 	// Estructura
 	private readonly FlowLayoutPanel _stepBar = new FlowLayoutPanel();
-	private readonly SplitContainer _split = new SplitContainer();
-	private readonly Panel[] _pages = new Panel[5];
+	private readonly Panel _body = new Panel();
+	private readonly Panel[] _pages = new Panel[4];
 	private readonly Button _back = new Button();
 	private readonly Button _next = new Button();
 	private readonly Button _apply = new Button();
@@ -63,8 +58,6 @@ internal sealed class AsBuiltForm : Form
 	private readonly Button _exportTemplate = new Button();
 	private readonly Label _status = new Label();
 	private readonly FlowLayoutPanel _templateBar = new FlowLayoutPanel();
-	private readonly Button _goToText = new Button();
-	private readonly Dictionary<string, PreviewResult> _pictures = new Dictionary<string, PreviewResult>();
 
 	// 1 Hojas
 	private readonly ComboBox _template = new ComboBox();
@@ -75,49 +68,16 @@ internal sealed class AsBuiltForm : Form
 	// 2 Membrete
 	private readonly DataGridView _changes = new DataGridView();
 
-	// 3 Etiqueta
-	private readonly CheckBox _placeText = new CheckBox();
-	private readonly TextBox _text = new TextBox();
-	private readonly NumericUpDown _size = Number(0.5m, 50m, 2, 3.5m);
-	private readonly NumericUpDown _x = Number(-5000, 5000, 1, 0);
-	private readonly NumericUpDown _y = Number(-5000, 5000, 1, 0);
-	private readonly CheckBox _replaceText = new CheckBox();
-	private readonly TextBox _typeName = new TextBox();
-	private readonly ComboBox _font = new ComboBox();
-	private readonly Button _color = new Button();
-	private readonly CheckBox _bold = new CheckBox();
-	private readonly CheckBox _italic = new CheckBox();
-	private readonly CheckBox _underline = new CheckBox();
-	private readonly NumericUpDown _widthFactor = Number(0.1m, 5m, 3, 0.9m);
-	private readonly CheckBox _border = new CheckBox();
-	private readonly ComboBox _background = new ComboBox();
-	private readonly NumericUpDown _lineWeight = Number(1, 16, 0, 2);
-	private readonly NumericUpDown _leaderOffset = Number(0, 20, 4, 0.05m);
-	private readonly ComboBox _arrow = new ComboBox();
-	private readonly NumericUpDown _tab = Number(0, 100, 2, 6);
-	private readonly ComboBox _anchor = new ComboBox();
-	private readonly CheckBox _showSheet = new CheckBox();
-	private Color _textColor = Color.Red;
-
 	// 4 Ocultar
 	private readonly CheckBox _hidePrevious = new CheckBox();
-	private readonly CheckBox _showDrawings = new CheckBox();
 	private readonly CheckBox _hideTables = new CheckBox();
 	private readonly TextBox _tableCriterion = new TextBox();
 	private readonly ListBox _tableList = new ListBox();
 	private List<SheetTable> _tables = new List<SheetTable>();
 	private string _tablesKey;
-	private readonly CheckedListBox _yesNo = new CheckedListBox();
-	private readonly List<CheckState> _yesNoInitial = new List<CheckState>();
 
 	// 5 Revisar
 	private readonly TextBox _summary = new TextBox();
-
-	// Vista previa
-	private readonly ComboBox _previewSheet = new ComboBox();
-	private readonly ZoomPanel _zoom = new ZoomPanel();
-	private readonly Label _previewInfo = new Label();
-	private PreviewResult _lastPreview;
 
 	public AsBuiltForm(ModelInfo info, RevitActions revit)
 	{
@@ -129,7 +89,6 @@ internal sealed class AsBuiltForm : Form
 		}
 
 		BuildLayout();
-		LoadStyle(info.ExistingStyle ?? new TextStyleSettings());
 		FillSheets();
 		FillTemplates();
 		AddRevisionRows();
@@ -155,21 +114,17 @@ internal sealed class AsBuiltForm : Form
 		_stepBar.Padding = new Padding(12, 10, 12, 0);
 		_stepBar.BackColor = Color.FromArgb(245, 247, 250);
 
-		_split.Dock = DockStyle.Fill;
-		_split.FixedPanel = FixedPanel.Panel1;
+		_body.Dock = DockStyle.Fill;
 		_pages[0] = BuildSheetsPage();
 		_pages[1] = BuildTitleBlockPage();
-		_pages[2] = BuildLabelPage();
-		_pages[3] = BuildHidePage();
-		_pages[4] = BuildReviewPage();
+		_pages[2] = BuildHidePage();
+		_pages[3] = BuildReviewPage();
 		foreach (Panel page in _pages)
 		{
 			page.Dock = DockStyle.Fill;
 			page.Padding = new Padding(14, 10, 10, 10);
-			_split.Panel1.Controls.Add(page);
+			_body.Controls.Add(page);
 		}
-
-		_split.Panel2.Controls.Add(BuildPreviewPanel());
 
 		var bottom = new Panel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(12, 10, 12, 10), BackColor = Color.FromArgb(245, 247, 250) };
 		var right = new FlowLayoutPanel { Dock = DockStyle.Right, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, WrapContents = false };
@@ -225,18 +180,11 @@ internal sealed class AsBuiltForm : Form
 		bottom.Controls.Add(left);
 		bottom.Controls.Add(right);
 
-		Controls.Add(_split);
+		Controls.Add(_body);
 		Controls.Add(bottom);
 		Controls.Add(_stepBar);
 		CancelButton = close;
 		Shown += (s, e) => ShowStep(_step);
-		FormClosed += (s, e) =>
-		{
-			foreach (PreviewResult r in _pictures.Values)
-			{
-				r.Image?.Dispose();
-			}
-		};
 	}
 
 	private void ShowStep(int step)
@@ -256,14 +204,6 @@ internal sealed class AsBuiltForm : Form
 		for (int i = 0; i < _pages.Length; i++)
 		{
 			_pages[i].Visible = i == step;
-		}
-
-		// La hoja solo se muestra en el paso Etiqueta y solo si se pidió "Ubicar en el plano".
-		bool sheetView = step == 2 && _showSheet.Checked;
-		_split.Panel2Collapsed = !sheetView;
-		if (sheetView && _split.Width > 700)
-		{
-			_split.SplitterDistance = Math.Min(560, _split.Width - 420);
 		}
 
 		_back.Visible = step > 0;
@@ -293,26 +233,14 @@ internal sealed class AsBuiltForm : Form
 			}
 		}
 
-		if (step == 3)
+		if (step == 2)
 		{
 			LoadTables();
 		}
 
-		if (step == 4)
+		if (step == 3)
 		{
 			_summary.Text = string.Join(Environment.NewLine, Summary());
-		}
-
-		if (sheetView)
-		{
-			// Primero se pinta la página y luego se genera la imagen (así la ventana no queda a medio dibujar).
-			BeginInvoke(new Action(() =>
-			{
-				if (_step == step)
-				{
-					LoadPicture(force: false);
-				}
-			}));
 		}
 	}
 
@@ -358,8 +286,6 @@ internal sealed class AsBuiltForm : Form
 	}
 
 	private SheetInfo ActiveOrFirst() => _info.Sheets.FirstOrDefault(s => s.Id == _info.ActiveSheetId) ?? _info.Sheets.FirstOrDefault();
-
-	private SheetInfo PreviewSheet => _previewSheet.SelectedItem as SheetInfo ?? ActiveOrFirst();
 
 	private void FillSheets()
 	{
@@ -412,7 +338,7 @@ internal sealed class AsBuiltForm : Form
 		var page = new Panel();
 		var note = new Label
 		{
-			Text = "Se agrega una revisión nueva a las hojas marcadas. En el paso 4 puedes ocultar las anteriores (R01, R02…).\n" +
+			Text = "Se agrega una revisión nueva a las hojas marcadas. En el paso 3 puedes ocultar las anteriores (R01, R02…).\n" +
 				"Para cambiar otros datos del membrete: \"Elegir más parámetros\".",
 			Dock = DockStyle.Top,
 			Height = 40,
@@ -520,221 +446,7 @@ internal sealed class AsBuiltForm : Form
 		}
 	}
 
-	// ═════════════════════════════ 3 · Etiqueta ═════════════════════════════
-
-	private Panel BuildLabelPage()
-	{
-		var page = new Panel { AutoScroll = true };
-		var grid = Grid();
-
-		_placeText.Text = "Colocar etiqueta AS-BUILT";
-		_placeText.Checked = true;
-		_placeText.AutoSize = true;
-		_placeText.Font = new Font(Font, FontStyle.Bold);
-		_placeText.CheckedChanged += (s, e) => RefreshOverlays();
-		AddRow(grid, null, _placeText, null, null);
-
-		_text.Text = "AS-BUILT";
-		_size.Font = new Font(Font, FontStyle.Bold);
-		AddRow(grid, "Texto", _text, "Tamaño (mm)", _size);
-
-		AddSection(grid, "Ubicación");
-		_anchor.DropDownStyle = ComboBoxStyle.DropDownList;
-		_anchor.Items.AddRange(new object[]
-		{
-			"Arriba a la derecha del membrete (a 15 mm del borde)",
-			"Posición libre: X, Y desde la esquina inferior izquierda del membrete"
-		});
-		_anchor.SelectedIndex = 0;
-		_anchor.Dock = DockStyle.Fill;
-		_anchor.SelectedIndexChanged += (s, e) => OnAnchorChanged();
-		AddRow(grid, "Criterio", _anchor, null, null);
-		AddRow(grid, "X (mm)", _x, "Y (mm)", _y);
-		_tips.SetToolTip(_x, "Esquina superior izquierda de la etiqueta, desde la esquina inferior izquierda del membrete.");
-		_tips.SetToolTip(_y, "Esquina superior izquierda de la etiqueta, desde la esquina inferior izquierda del membrete.");
-		_showSheet.Text = "🗺  Ubicar en el plano (opcional)";
-		_showSheet.Appearance = Appearance.Button;
-		_showSheet.AutoSize = true;
-		_showSheet.CheckedChanged += (s, e) => ShowStep(_step);
-		AddRow(grid, null, _showSheet, null, null);
-		AddHint(grid, "Solo si quieres ver la hoja y arrastrar la etiqueta: se genera una imagen una vez por hoja (el modelo no cambia).");
-		foreach (Control c in new Control[] { _text, _size, _x, _y, _widthFactor, _bold })
-		{
-			c.TextChanged += (s, e) => RefreshOverlays();
-		}
-
-		_x.ValueChanged += (s, e) => RefreshOverlays();
-		_y.ValueChanged += (s, e) => RefreshOverlays();
-		_size.ValueChanged += (s, e) => RefreshOverlays();
-		_widthFactor.ValueChanged += (s, e) => RefreshOverlays();
-		_bold.CheckedChanged += (s, e) => RefreshOverlays();
-		OnAnchorChanged();
-		_replaceText.Text = "Reemplazar la etiqueta que ya tenga la hoja";
-		_replaceText.Checked = true;
-		AddRow(grid, null, _replaceText, null, null);
-
-		AddSection(grid, "Formato");
-		_font.DropDownStyle = ComboBoxStyle.DropDown;
-		_font.Items.Add("@Arial Unicode MS");
-		using (var fonts = new InstalledFontCollection())
-		{
-			_font.Items.AddRange(fonts.Families.Select(x => (object)x.Name).ToArray());
-		}
-
-		_tips.SetToolTip(_font, "Las fuentes con @ son de escritura vertical: si el texto sale girado usa Arial.");
-		_color.TextAlign = ContentAlignment.MiddleLeft;
-		_color.Click += (s, e) => PickColor();
-		AddRow(grid, "Fuente", _font, "Color", _color);
-		_bold.Text = "N";
-		_italic.Text = "K";
-		_underline.Text = "S";
-		_bold.Font = new Font(Font, FontStyle.Bold);
-		_italic.Font = new Font(Font, FontStyle.Italic);
-		_underline.Font = new Font(Font, FontStyle.Underline);
-		var styles = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-		foreach (CheckBox c in new[] { _bold, _italic, _underline })
-		{
-			c.Appearance = Appearance.Button;
-			c.Size = new Size(30, 26);
-			c.TextAlign = ContentAlignment.MiddleCenter;
-			styles.Controls.Add(c);
-		}
-
-		_tips.SetToolTip(styles, "Negrita · Cursiva · Subrayado");
-		AddRow(grid, "Estilo", styles, "Factor anchura", _widthFactor);
-		_border.Text = "Sí";
-		_background.DropDownStyle = ComboBoxStyle.DropDownList;
-		_background.Items.AddRange(new object[] { "Transparente", "Opaco" });
-		AddRow(grid, "Borde", _border, "Fondo", _background);
-		AddRow(grid, "Grosor línea", _lineWeight, "Desfase (mm)", _leaderOffset);
-		_arrow.DropDownStyle = ComboBoxStyle.DropDown;
-		_arrow.DropDown += (s, e) => LoadArrowheads();
-		AddRow(grid, "Flecha", _arrow, "Tabulación (mm)", _tab);
-		AddRow(grid, "Tipo de texto", _typeName, null, null);
-
-		page.Controls.Add(grid);
-		page.Controls.Add(Title("Etiqueta AS-BUILT"));
-		return page;
-	}
-
-	private bool _arrowsLoaded;
-
-	/// <summary>Las puntas de flecha se leen del modelo solo cuando se abre la lista.</summary>
-	private void LoadArrowheads()
-	{
-		if (_arrowsLoaded || _revit.Arrowheads == null)
-		{
-			return;
-		}
-
-		_arrowsLoaded = true;
-		string current = _arrow.Text;
-		_arrow.Items.AddRange(_revit.Arrowheads().Cast<object>().ToArray());
-		_arrow.Text = current;
-	}
-
-	private void LoadStyle(TextStyleSettings s)
-	{
-		_typeName.Text = s.TypeName;
-		_textColor = s.Color;
-		UpdateColorButton();
-		_lineWeight.Value = Clamp(_lineWeight, s.LineWeight);
-		_background.SelectedIndex = s.Transparent ? 0 : 1;
-		_border.Checked = s.ShowBorder;
-		_leaderOffset.Value = Clamp(_leaderOffset, s.LeaderOffsetMm);
-		_arrow.Text = s.ArrowheadName;
-		_font.Text = s.Font;
-		_size.Value = Clamp(_size, s.SizeMm);
-		_tab.Value = Clamp(_tab, s.TabMm);
-		_bold.Checked = s.Bold;
-		_italic.Checked = s.Italic;
-		_underline.Checked = s.Underline;
-		_widthFactor.Value = Clamp(_widthFactor, s.WidthFactor);
-	}
-
-	private TextStyleSettings ReadStyle() => new TextStyleSettings
-	{
-		TypeName = _typeName.Text.Trim(),
-		Color = _textColor,
-		LineWeight = (int)_lineWeight.Value,
-		Transparent = _background.SelectedIndex == 0,
-		ShowBorder = _border.Checked,
-		LeaderOffsetMm = (double)_leaderOffset.Value,
-		ArrowheadName = _arrow.Text.Trim(),
-		Font = _font.Text.Trim(),
-		SizeMm = (double)_size.Value,
-		TabMm = (double)_tab.Value,
-		Bold = _bold.Checked,
-		Italic = _italic.Checked,
-		Underline = _underline.Checked,
-		WidthFactor = (double)_widthFactor.Value
-	};
-
-	private void PickColor()
-	{
-		using var dialog = new ColorDialog { Color = _textColor, FullOpen = true };
-		if (dialog.ShowDialog(this) == DialogResult.OK)
-		{
-			_textColor = dialog.Color;
-			UpdateColorButton();
-		}
-	}
-
-	private void UpdateColorButton()
-	{
-		_color.Text = _textColor.R == 255 && _textColor.G == 0 && _textColor.B == 0 ? "■ Rojo" : $"■ {_textColor.R},{_textColor.G},{_textColor.B}";
-		_color.ForeColor = _textColor;
-	}
-
-	private bool FreePosition => _anchor.SelectedIndex == 1;
-
-	private void OnAnchorChanged()
-	{
-		_x.Enabled = _y.Enabled = FreePosition;
-
-		// Al pasar a posición libre se parte de donde estaba la etiqueta (si ya se conoce la hoja).
-		if (FreePosition && _lastPreview?.Image != null && _x.Value == 0 && _y.Value == 0)
-		{
-			double w = TextWidthMm() / MmPerFoot;
-			_x.Value = Clamp(_x, (_lastPreview.TbMaxX - _lastPreview.TbMinX) * MmPerFoot - 15 - w * MmPerFoot);
-			_y.Value = Clamp(_y, (_lastPreview.TbMaxY - _lastPreview.TbMinY) * MmPerFoot - 15);
-		}
-
-		RefreshOverlays();
-	}
-
-	/// <summary>Arrastrar la etiqueta solo cambia X/Y (no se vuelve a generar la imagen).</summary>
-	private void OnTextMoved(RectangleF rect)
-	{
-		if (_lastPreview?.Image == null)
-		{
-			return;
-		}
-
-		PreviewResult r = _lastPreview;
-		double left = r.MinX + rect.X / PxPerFootX(r);
-		double top = r.MaxY - rect.Y / PxPerFootY(r);
-		_anchor.SelectedIndex = 1;
-		_x.Value = Clamp(_x, (left - r.TbMinX) * MmPerFoot);
-		_y.Value = Clamp(_y, (top - r.TbMinY) * MmPerFoot);
-		RefreshOverlays();
-	}
-
-	private void OnTextResized(float factor)
-	{
-		_size.Value = Clamp(_size, (double)_size.Value * factor);
-		RefreshOverlays();
-	}
-
-	/// <summary>Ancho aproximado de la etiqueta en el papel (mm), según texto, tamaño, factor de anchura y negrita.</summary>
-	private double TextWidthMm()
-	{
-		string text = string.IsNullOrEmpty(_text.Text) ? " " : _text.Text;
-		double size = (double)_size.Value;
-		return text.Length * size * (double)_widthFactor.Value * (_bold.Checked ? 0.78 : 0.7) + size * 0.6;
-	}
-
-	// ═════════════════════════════ 4 · Ocultar ═════════════════════════════
+	// ═════════════════════════════ 3 · Ocultar ═════════════════════════════
 
 	private Panel BuildHidePage()
 	{
@@ -778,24 +490,6 @@ internal sealed class AsBuiltForm : Form
 			}
 		};
 		AddRow(grid, "En las hojas", _tableList, null, null);
-
-		if (_info.YesNoParams.Count > 0)
-		{
-			AddSection(grid, "Visibilidad del membrete");
-			_yesNo.CheckOnClick = true;
-			_yesNo.IntegralHeight = false;
-			_yesNo.Height = 120;
-			_yesNo.Dock = DockStyle.Fill;
-			foreach (ParamInfo p in _info.YesNoParams)
-			{
-				CheckState state = p.Values.Count > 1 ? CheckState.Indeterminate : p.Values.Contains("Sí") ? CheckState.Checked : CheckState.Unchecked;
-				_yesNo.Items.Add(new YesNoItem(p), state);
-				_yesNoInitial.Add(state);
-			}
-
-			_tips.SetToolTip(_yesNo, "Marcado = visible. Solo se cambian los que toques.");
-			AddRow(grid, null, _yesNo, null, null);
-		}
 
 		page.Controls.Add(grid);
 		page.Controls.Add(Title("Ocultar elementos"));
@@ -853,7 +547,7 @@ internal sealed class AsBuiltForm : Form
 		}
 	}
 
-	// ═════════════════════════════ 5 · Revisar ═════════════════════════════
+	// ═════════════════════════════ 4 · Revisar ═════════════════════════════
 
 	private Panel BuildReviewPage()
 	{
@@ -886,12 +580,6 @@ internal sealed class AsBuiltForm : Form
 		}
 
 		lines.Add(string.Empty);
-		lines.Add("ETIQUETA");
-		lines.Add(!s.PlaceText ? "   (no se coloca)"
-			: $"   \"{s.Text}\"  {s.Style.SizeMm:0.##} mm  " + (s.Anchor == TextAnchor.Libre
-				? $"en X {s.XMm:0.#} · Y {s.YMm:0.#} mm desde la esquina inferior izquierda del membrete"
-				: "arriba a la derecha del membrete (a 15 mm del borde)"));
-		lines.Add(string.Empty);
 		lines.Add("OCULTAR");
 		if (s.HidePreviousRevisions)
 		{
@@ -901,11 +589,6 @@ internal sealed class AsBuiltForm : Form
 		if (s.HideTables && !string.IsNullOrWhiteSpace(s.TableCriterion))
 		{
 			lines.Add($"   Tablas que contienen \"{s.TableCriterion}\"");
-		}
-
-		if (s.YesNo.Count > 0)
-		{
-			lines.Add($"   Visibilidad del membrete: {s.YesNo.Count} cambio(s)");
 		}
 
 		lines.Add(string.Empty);
@@ -933,13 +616,7 @@ internal sealed class AsBuiltForm : Form
 			});
 			Applied = true;
 
-			// El modelo cambió: las imágenes y tablas guardadas ya no sirven.
-			foreach (PreviewResult r in _pictures.Values.Where(r => !ReferenceEquals(r, _lastPreview)))
-			{
-				r.Image?.Dispose();
-			}
-
-			_pictures.Clear();
+			// El modelo cambió: la lista de tablas guardada ya no sirve.
 			_tablesKey = null;
 			MessageBox.Show(this, $"Listo: {s.SheetIds.Count} hoja(s).\n\n• " + string.Join("\n• ", report) + "\n\nCtrl+Z lo deshace.",
 				Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -961,190 +638,6 @@ internal sealed class AsBuiltForm : Form
 		}
 	}
 
-	// ═════════════════════════════ Vista previa ═════════════════════════════
-
-	private Control BuildPreviewPanel()
-	{
-		var panel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6) };
-		var top = Row();
-		top.Controls.Add(Caption("Hoja"));
-		_previewSheet.DropDownStyle = ComboBoxStyle.DropDownList;
-		_previewSheet.Width = 280;
-		_previewSheet.Items.AddRange(_info.Sheets.Cast<object>().ToArray());
-		_previewSheet.SelectedItem = ActiveOrFirst();
-		_previewSheet.SelectedIndexChanged += (s, e) =>
-		{
-			if (!_split.Panel2Collapsed)
-			{
-				LoadPicture(force: false);
-			}
-		};
-		top.Controls.Add(_previewSheet);
-		var run = SmallButton("⟳ Actualizar", (s, e) => LoadPicture(force: true));
-		run.Font = new Font(Font, FontStyle.Bold);
-		top.Controls.Add(run);
-		_showDrawings.Text = "Ver dibujos (lento)";
-		_showDrawings.AutoSize = true;
-		_showDrawings.Margin = new Padding(8, 6, 0, 0);
-		_tips.SetToolTip(_showDrawings, "Sin marcar, las vistas de la hoja se muestran como recuadros grises: la vista previa es mucho más rápida.");
-		_showDrawings.CheckedChanged += (s, e) =>
-		{
-			if (!_split.Panel2Collapsed)
-			{
-				LoadPicture(force: false);
-			}
-		};
-		top.Controls.Add(_showDrawings);
-		_goToText.Text = "Ir a la etiqueta";
-		_goToText.AutoSize = true;
-		_goToText.Margin = new Padding(6, 2, 0, 0);
-		_goToText.Click += (s, e) => ZoomToText();
-		top.Controls.Add(_goToText);
-		top.Controls.Add(SmallButton("Ajustar", (s, e) => _zoom.FitToView()));
-
-		_zoom.Dock = DockStyle.Fill;
-		_zoom.EmptyText = "Generando la imagen de la hoja…";
-		_zoom.MarkerMoved += OnTextMoved;
-		_zoom.MarkerResized += OnTextResized;
-		_previewInfo.Dock = DockStyle.Bottom;
-		_previewInfo.Height = 26;
-		_previewInfo.TextAlign = ContentAlignment.MiddleLeft;
-		_previewInfo.ForeColor = Color.DimGray;
-
-		panel.Controls.Add(_zoom);
-		panel.Controls.Add(_previewInfo);
-		panel.Controls.Add(top);
-		return panel;
-	}
-
-	/// <summary>Imagen de la hoja para ubicar la etiqueta: se genera una sola vez por hoja (y se guarda).</summary>
-	private void LoadPicture(bool force)
-	{
-		SheetInfo sheet = PreviewSheet;
-		if (sheet == null)
-		{
-			return;
-		}
-
-		string key = sheet.Id + "|" + _showDrawings.Checked;
-		bool sameSheet = _lastPreview != null && _pictures.TryGetValue(key, out PreviewResult shown) && ReferenceEquals(shown, _lastPreview);
-		if (force && _pictures.TryGetValue(key, out PreviewResult old))
-		{
-			_pictures.Remove(key);
-			if (!ReferenceEquals(old, _lastPreview))
-			{
-				old.Image?.Dispose();
-			}
-		}
-
-		if (!_pictures.TryGetValue(key, out PreviewResult r))
-		{
-			Cursor = Cursors.WaitCursor;
-			_previewInfo.Text = "Generando la imagen de " + sheet + "…";
-			Refresh();
-			try
-			{
-				r = _revit.Picture(sheet.Id, _showDrawings.Checked);
-				_pictures[key] = r;
-			}
-			catch (Exception ex)
-			{
-				_previewInfo.Text = "No se pudo generar la imagen de la hoja: " + ex.Message;
-				return;
-			}
-			finally
-			{
-				Cursor = Cursors.Default;
-			}
-		}
-
-		if (ReferenceEquals(r, _lastPreview))
-		{
-			RefreshOverlays();
-			return;
-		}
-
-		_lastPreview = r;
-		if (sameSheet || force)
-		{
-			_zoom.ReplaceImage(r.Image);
-		}
-		else
-		{
-			_zoom.Image = r.Image;
-		}
-
-		_previewInfo.Text = !string.IsNullOrEmpty(r.Message) ? r.Message
-			: sheet + "  ·  arrastra la etiqueta; la esquina rosa cambia el tamaño  ·  el modelo no cambia";
-		RefreshOverlays();
-		if (!(sameSheet || force))
-		{
-			ZoomToText();
-		}
-	}
-
-	/// <summary>Recuadro de la etiqueta en la imagen (calculado: no hace falta crearla en Revit).</summary>
-	private RectangleF? TextRect(PreviewResult r)
-	{
-		if (r?.Image == null)
-		{
-			return null;
-		}
-
-		double w = TextWidthMm() / MmPerFoot;
-		double h = (double)_size.Value * 1.5 / MmPerFoot;
-		double left;
-		double top;
-		if (FreePosition)
-		{
-			left = r.TbMinX + (double)_x.Value / MmPerFoot;
-			top = r.TbMinY + (double)_y.Value / MmPerFoot;
-		}
-		else
-		{
-			top = r.TbMaxY - 15 / MmPerFoot;
-			left = r.TbMaxX - 15 / MmPerFoot - w;
-		}
-
-		return ToPixels(left, top - h, left + w, top);
-	}
-
-	/// <summary>Dibuja la etiqueta sobre la imagen de la hoja (solo en el paso Etiqueta).</summary>
-	private void RefreshOverlays()
-	{
-		_zoom.Overlays.Clear();
-		_zoom.SelectMode = false;
-		_zoom.Marker = _lastPreview?.Image != null && _step == 2 && _placeText.Checked ? TextRect(_lastPreview) : null;
-		_zoom.Invalidate();
-	}
-
-	private void ZoomToText()
-	{
-		if (_lastPreview?.Image == null)
-		{
-			return;
-		}
-
-		RectangleF area = TextRect(_lastPreview) ?? RectangleF.Empty;
-		float pxPerMm = PxPerFootX(_lastPreview) / (float)MmPerFoot;
-		var center = new PointF(area.X + area.Width / 2f, area.Y + area.Height / 2f);
-		float w = Math.Max(area.Width * 3f, 260 * pxPerMm);
-		float h = Math.Max(area.Height * 3f, 180 * pxPerMm);
-		_zoom.ZoomTo(new RectangleF(center.X - w / 2f, center.Y - h / 2f, w, h));
-	}
-
-	private static float PxPerFootX(PreviewResult r) => (float)(r.Image.Width / Math.Max(1e-6, r.MaxX - r.MinX));
-
-	private static float PxPerFootY(PreviewResult r) => (float)(r.Image.Height / Math.Max(1e-6, r.MaxY - r.MinY));
-
-	private RectangleF ToPixels(double minX, double minY, double maxX, double maxY)
-	{
-		PreviewResult r = _lastPreview;
-		float sx = PxPerFootX(r);
-		float sy = PxPerFootY(r);
-		return RectangleF.FromLTRB((float)(minX - r.MinX) * sx, (float)(r.MaxY - maxY) * sy, (float)(maxX - r.MinX) * sx, (float)(r.MaxY - minY) * sy);
-	}
-
 	// ═════════════════════════════ Ajustes y plantillas ═════════════════════════════
 
 	private AsBuiltSettings BuildSettings()
@@ -1153,13 +646,6 @@ internal sealed class AsBuiltForm : Form
 		var s = new AsBuiltSettings
 		{
 			SheetIds = _info.Sheets.Where(x => _sheetChecked[x.Id]).Select(x => x.Id).ToList(),
-			PlaceText = _placeText.Checked,
-			Text = _text.Text,
-			Style = ReadStyle(),
-			Anchor = FreePosition ? TextAnchor.Libre : TextAnchor.SuperiorDerecha,
-			XMm = (double)_x.Value,
-			YMm = (double)_y.Value,
-			ReplaceExistingText = _replaceText.Checked,
 			HidePreviousRevisions = _hidePrevious.Checked,
 			HideClouds = _hidePrevious.Checked,
 			HideCloudTags = _hidePrevious.Checked,
@@ -1197,15 +683,6 @@ internal sealed class AsBuiltForm : Form
 			}
 		}
 
-		for (int i = 0; i < _yesNoInitial.Count && i < _yesNo.Items.Count; i++)
-		{
-			CheckState state = _yesNo.GetItemCheckState(i);
-			if (state != _yesNoInitial[i] && state != CheckState.Indeterminate && _yesNo.Items[i] is YesNoItem item)
-			{
-				s.YesNo.Add(new YesNoEdit { Name = item.Param.Name, Scope = item.Param.Scope, Value = state == CheckState.Checked });
-			}
-		}
-
 		return s;
 	}
 
@@ -1223,13 +700,6 @@ internal sealed class AsBuiltForm : Form
 			UseRevDate = On(1),
 			UseRevDescription = On(2),
 			Edits = s.Edits,
-			PlaceText = s.PlaceText,
-			Text = s.Text,
-			Style = s.Style,
-			HasPosition = FreePosition,
-			XMm = s.XMm,
-			YMm = s.YMm,
-			ReplaceExistingText = s.ReplaceExistingText,
 			HidePreviousRevisions = s.HidePreviousRevisions,
 			HideClouds = s.HideClouds,
 			HideCloudTags = s.HideCloudTags,
@@ -1263,18 +733,6 @@ internal sealed class AsBuiltForm : Form
 			}
 		}
 
-		_placeText.Checked = t.PlaceText;
-		_text.Text = t.Text;
-		LoadStyle(t.Style ?? new TextStyleSettings());
-		if (t.HasPosition)
-		{
-			_x.Value = Clamp(_x, t.XMm);
-			_y.Value = Clamp(_y, t.YMm);
-		}
-
-		_anchor.SelectedIndex = t.HasPosition ? 1 : 0;
-
-		_replaceText.Checked = t.ReplaceExistingText;
 		_hidePrevious.Checked = t.HidePreviousRevisions;
 		_hideTables.Checked = t.HideTables;
 		_tableCriterion.Text = t.TableCriterion ?? string.Empty;
@@ -1506,14 +964,5 @@ internal sealed class AsBuiltForm : Form
 		public string Path { get; }
 
 		public override string ToString() => Name;
-	}
-
-	private sealed class YesNoItem
-	{
-		public YesNoItem(ParamInfo param) => Param = param;
-
-		public ParamInfo Param { get; }
-
-		public override string ToString() => Param.Name + (Param.Scope == ParamScope.MembreteTipo ? "  (tipo)" : string.Empty);
 	}
 }

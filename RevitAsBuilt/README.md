@@ -2,9 +2,14 @@
 
 Addin hermano de *EMASY DWG Tools* y *EMASY Parámetros*: aparece en la pestaña **EMASY**, panel **As-Built**, botón **Membrete As-Built**.
 
-Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operación** (Ctrl+Z la deshace) y antes puedes ver una **vista previa real (calca)** de la hoja.
+Pasa los planos a As-Built en un solo paso: agrega la revisión AB, deja solo esa en la tabla de revisiones y oculta tablas por nombre. Todo se aplica en **una sola operación** (Ctrl+Z la deshace). Sin vistas previas: nada exporta imágenes.
 
 ## Pestañas
+
+## Novedades 1.9 (simplificado)
+* Se quitó la **etiqueta AS-BUILT** (paso, tipo de texto, vista del plano): el asistente queda en 4 pasos **Hojas › Membrete › Ocultar › Revisar y aplicar**.
+* Se quitó **Visibilidad del membrete** (parámetros Sí/No) del paso Ocultar; tampoco se leen al abrir.
+* Las tablas se listan solo por nombre, sin medirlas.
 
 ## Novedades 1.8 (sin vistas previas automáticas)
 * Ya no se genera ninguna vista previa al pasar de un paso a otro: Membrete, Ocultar y Revisar ocupan toda la ventana y son instantáneos.
@@ -43,20 +48,17 @@ Pasa los planos a As-Built en un solo paso. Todo se aplica en **una sola operaci
 * En el paso Membrete la vista previa no muestra la etiqueta AS-BUILT; "Ir a la etiqueta" solo aparece en el paso Etiqueta.
 * Plantilla, Importar y Exportar están en la barra de abajo (paso 1).
 
-## Asistente en 5 pasos
-Abajo siempre: **◀ Atrás · Siguiente ▶ · Cerrar**. Desde el paso 2 la hoja se ve a la derecha (vista previa real: los cambios se aplican en memoria, se exporta la imagen y se deshacen).
+## Asistente en 4 pasos
+Abajo siempre: **◀ Atrás · Siguiente ▶ · Cerrar**.
 
 1. **Hojas**: marca los planos. Abajo: **Plantilla** (las guardadas), **Importar…** y **Exportar…** la configuración (`.asbuilt.xml`).
-2. **Membrete – Nueva revisión**: Rev N°, Fecha y Descripción de la revisión que se **agrega** a las hojas (las anteriores se mantienen).
+2. **Membrete – Nueva revisión**: Rev N°, Fecha y Descripción de la revisión que se **agrega** a las hojas.
    * **+ Elegir más parámetros**: agrega otros parámetros del membrete a la lista (se quitan con ✕).
-   * **Seleccionar en el plano**: ubica en la hoja dónde se ve cada parámetro (los vacía uno a uno en memoria y compara imágenes; el modelo no cambia) y los dibuja en azul. Encierra con un recuadro o haz clic en los que quieras cambiar: se agregan a la lista (en naranja).
-   * La revisión nueva recibe su propia secuencia con un solo valor ("AB"), así se numera exactamente AB.
-3. **Etiqueta AS-BUILT**: se coloca y se **arrastra libremente** en la hoja; desde la **esquina rosa** se cambia su tamaño (o escribe Tamaño, X, Y). Debajo, el formato del tipo de texto (fuente, color, N/K/S, factor de anchura, borde, fondo, grosor, desfase, flecha, tabulación).
-4. **Ocultar elementos**: nubes de revisión · etiquetas de revisión · **tablas cuyo nombre contenga…** (escribe el criterio o **Elegir en el plano** y haz clic en una tabla; en rojo las que se ocultan y la lista dice cuáles). La tabla de revisiones que vive dentro del membrete no se puede ocultar sola: se vacía (sin título, encabezados ni filas), lo que afecta a las hojas con ese membrete.
-5. **Revisar y aplicar**: resumen + vista previa de todo. **Aplicar** (sigue abierto), **Aplicar y cerrar**, **Cerrar** y **Exportar plantilla…** (queda en `%AppData%\EMASY\AsBuilt\Plantillas` y aparece en el paso 1).
-
-## Vista previa (calca)
-Panel derecho, botón **Vista previa (calca)**: aplica todos los cambios a la hoja elegida dentro de un grupo de transacciones, exporta la hoja como imagen y **deshace todo** (el modelo no cambia). Rueda = zoom, arrastrar = mover, doble clic = ajustar, **Ir al texto** encuadra el AS-BUILT. Si Revit no puede simular los cambios, muestra la hoja actual con el texto dibujado encima (aproximado).
+   * La revisión nueva recibe su propia secuencia con un solo valor ("AB"), así se numera exactamente AB. Si ya existe una con la misma fecha y descripción, se reutiliza.
+3. **Ocultar**:
+   * **Ocultar revisiones anteriores (solo dejar la nueva)**: quita R01, R02… de las hojas y oculta nubes y etiquetas de revisión. Si una revisión anterior sigue en la hoja por tener nubes, se filtra la tabla de revisiones del membrete para mostrar solo AB (afecta a las hojas con ese membrete); si eso no se puede, esas nubes pasan a AB.
+   * **Ocultar las tablas cuyo nombre contenga…**: criterio "contiene" (sin mayúsculas ni tildes). La lista muestra las tablas de las hojas marcadas (clic para tomar un nombre, ✖ = se oculta). La tabla de revisiones que vive dentro del membrete no se puede ocultar sola: se vacía, lo que afecta a las hojas con ese membrete.
+4. **Revisar y aplicar**: resumen. **Aplicar** (sigue abierto), **Aplicar y cerrar**, **Cerrar** y **Exportar plantilla…** (queda en `%AppData%\EMASY\AsBuilt\Plantillas` y aparece en el paso 1).
 
 ## Instalar
 Ejecuta `EMASY-AsBuilt-2024-Setup.exe` con Revit cerrado (no necesita administrador). Copia `EMASY-AsBuilt.addin` y `EMASY-AsBuilt-2024/` a `%AppData%\Autodesk\Revit\Addins\2024`, quita el bloqueo de Windows y no toca los demás addins EMASY.

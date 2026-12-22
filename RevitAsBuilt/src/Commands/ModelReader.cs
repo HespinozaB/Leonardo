@@ -7,7 +7,7 @@ using Color = System.Drawing.Color;
 
 namespace RevitAsBuilt.Commands;
 
-/// <summary>Lee del modelo las hojas, los parámetros de sus membretes y los datos para el texto AS-BUILT.</summary>
+/// <summary>Lee del modelo las hojas y los parámetros de sus membretes.</summary>
 internal static class ModelReader
 {
 	/// <summary>Parámetros que nunca se ofrecen (cambiarlos rompería el modelo o no tiene sentido aquí).</summary>
@@ -76,15 +76,10 @@ internal static class ModelReader
 
 		foreach (ParamInfo p in parameters.Values.OrderBy(p => p.Scope).ThenBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase))
 		{
-			(p.IsYesNo ? info.YesNoParams : info.Params).Add(p);
-		}
-
-		// Las puntas de flecha se cargan al entrar al paso Etiqueta (recorrer todos los tipos es lento).
-
-		TextNoteType existing = FindTextType(doc, "AS-BUILT");
-		if (existing != null)
-		{
-			info.ExistingStyle = ReadStyle(doc, existing);
+			if (!p.IsYesNo)
+			{
+				info.Params.Add(p);
+			}
 		}
 
 		return info;
@@ -154,33 +149,6 @@ internal static class ModelReader
 		}
 
 		return map;
-	}
-
-	private static Document _arrowDoc;
-	private static List<ElementType> _arrows;
-
-	/// <summary>Puntas de flecha del modelo (se buscan una sola vez: recorrer todos los tipos es lento).</summary>
-	public static IEnumerable<ElementType> GetArrowheads(Document doc)
-	{
-		if (_arrows == null || !ReferenceEquals(_arrowDoc, doc))
-		{
-			_arrowDoc = doc;
-			_arrows = new FilteredElementCollector(doc)
-				.OfClass(typeof(ElementType))
-				.Cast<ElementType>()
-				.Where(t => t.get_Parameter(BuiltInParameter.ARROW_TYPE) != null)
-				.ToList();
-		}
-
-		return _arrows.Where(a => a.IsValidObject);
-	}
-
-	public static TextNoteType FindTextType(Document doc, string name)
-	{
-		return new FilteredElementCollector(doc)
-			.OfClass(typeof(TextNoteType))
-			.Cast<TextNoteType>()
-			.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
 	}
 
 	/// <summary>Parámetro editable que el addin puede mostrar y escribir (texto, entero o número; no Id de elemento).</summary>
@@ -263,30 +231,4 @@ internal static class ModelReader
 		}
 	}
 
-	private static TextStyleSettings ReadStyle(Document doc, TextNoteType type)
-	{
-		var s = new TextStyleSettings { TypeName = type.Name };
-		int color = type.get_Parameter(BuiltInParameter.LINE_COLOR)?.AsInteger() ?? 255;
-		s.Color = Color.FromArgb(color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
-		s.LineWeight = type.get_Parameter(BuiltInParameter.LINE_PEN)?.AsInteger() ?? s.LineWeight;
-		s.Transparent = (type.get_Parameter(BuiltInParameter.TEXT_BACKGROUND)?.AsInteger() ?? 1) == 1;
-		s.ShowBorder = (type.get_Parameter(BuiltInParameter.TEXT_BOX_VISIBILITY)?.AsInteger() ?? 1) == 1;
-		s.LeaderOffsetMm = Mm(type.get_Parameter(BuiltInParameter.LEADER_OFFSET_SHEET), s.LeaderOffsetMm);
-		ElementId arrow = type.get_Parameter(BuiltInParameter.LEADER_ARROWHEAD)?.AsElementId();
-		if (arrow != null && doc.GetElement(arrow) is ElementType arrowType)
-		{
-			s.ArrowheadName = arrowType.Name;
-		}
-
-		s.Font = type.get_Parameter(BuiltInParameter.TEXT_FONT)?.AsString() ?? s.Font;
-		s.SizeMm = Mm(type.get_Parameter(BuiltInParameter.TEXT_SIZE), s.SizeMm);
-		s.TabMm = Mm(type.get_Parameter(BuiltInParameter.TEXT_TAB_SIZE), s.TabMm);
-		s.Bold = (type.get_Parameter(BuiltInParameter.TEXT_STYLE_BOLD)?.AsInteger() ?? 1) == 1;
-		s.Italic = (type.get_Parameter(BuiltInParameter.TEXT_STYLE_ITALIC)?.AsInteger() ?? 0) == 1;
-		s.Underline = (type.get_Parameter(BuiltInParameter.TEXT_STYLE_UNDERLINE)?.AsInteger() ?? 0) == 1;
-		s.WidthFactor = type.get_Parameter(BuiltInParameter.TEXT_WIDTH_SCALE)?.AsDouble() ?? s.WidthFactor;
-		return s;
-	}
-
-	private static double Mm(Parameter p, double fallback) => p == null ? fallback : Math.Round(p.AsDouble() * 304.8, 4);
 }

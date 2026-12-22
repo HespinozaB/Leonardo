@@ -195,7 +195,7 @@ internal sealed class InstallerForm : Form
 		};
 		var subtitle = new Label
 		{
-			Text = "Membrete As-Built: revisión AB, texto AS-BUILT, ocultar tabla y nubes · Revit 2024",
+			Text = "Membrete As-Built: revisión AB, solo AB en la tabla, ocultar tablas · Revit 2024",
 			Location = new Point(137, 58),
 			AutoSize = true,
 			ForeColor = Color.DimGray

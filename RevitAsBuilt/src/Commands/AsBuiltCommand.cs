@@ -29,13 +29,11 @@ public class AsBuiltCommand : IExternalCommand
 		}
 
 		// La ventana es modal: mientras está abierta el comando sigue activo y puede usar la API
-		// (vista previa, ubicar parámetros y aplicar sin cerrar).
+		// (leer tablas y aplicar sin cerrar).
 		var actions = new RevitActions
 		{
-			Picture = (sheetId, drawings) => AsBuiltEngine.SheetPicture(doc, sheetId, drawings),
 			Tables = sheetIds => AsBuiltEngine.TableNames(doc, sheetIds),
-			Apply = (settings, progress) => AsBuiltEngine.Apply(doc, settings, out _, progress),
-			Arrowheads = () => ModelReader.GetArrowheads(doc).Select(a => a.Name).Distinct().OrderBy(n => n).ToList()
+			Apply = (settings, progress) => AsBuiltEngine.Apply(doc, settings, progress)
 		};
 
 		try
