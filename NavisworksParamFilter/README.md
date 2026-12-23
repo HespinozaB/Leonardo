@@ -43,6 +43,8 @@ La lista se copia a `%AppData%\EMASY\NavisworksParametros\` y se recuerda al abr
 
 * **Propiedades**: parámetro, valor y pestaña donde se encontró, para la selección actual. Con varios elementos
   muestra el valor común o "‹n valores distintos›". **Exportar CSV** saca una tabla elemento × parámetro.
+  Si lo seleccionado no tiene un parámetro (p. ej. la geometría), se toma del nivel superior más cercano del árbol
+  que sí lo tenga.
 * **Lista**: buscar y marcar/desmarcar parámetros.
 * **Conjuntos**:
   1. Elige el parámetro, el ámbito (todo el modelo o la selección actual) y el nombre de la carpeta.

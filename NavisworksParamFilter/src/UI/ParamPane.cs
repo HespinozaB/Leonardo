@@ -203,9 +203,10 @@ internal sealed class ParamPane : UserControl
 			var values = new HashSet<string>();
 			string tab = null;
 			int missing = 0;
+			var lookup = new InheritedLookup(_doc, entry);
 			foreach (ModelItem item in items)
 			{
-				FoundValue found = Params.Find(item, entry, _doc);
+				FoundValue found = lookup.Find(item);
 				if (found == null)
 				{
 					missing++;
@@ -257,9 +258,10 @@ internal sealed class ParamPane : UserControl
 			List<ParamEntry> columns = VisibleEntries();
 			var csv = new StringBuilder();
 			csv.AppendLine(string.Join(";", new[] { "Elemento" }.Concat(columns.Select(c => c.Name)).Select(Csv)));
+			List<InheritedLookup> lookups = columns.Select(c => new InheritedLookup(_doc, c)).ToList();
 			foreach (ModelItem item in _doc.CurrentSelection.SelectedItems)
 			{
-				IEnumerable<string> cells = columns.Select(c => Params.Find(item, c, _doc)?.Text ?? "");
+				IEnumerable<string> cells = lookups.Select(l => l.Find(item)?.Text ?? "");
 				csv.AppendLine(string.Join(";", new[] { item.DisplayName }.Concat(cells).Select(Csv)));
 			}
 
@@ -496,7 +498,11 @@ internal sealed class ParamPane : UserControl
 		}
 	}
 
-	private ModelItemCollection Scope()
+	/// <summary>
+	/// Null: todo el modelo. Si lo seleccionado está por debajo del elemento que tiene el parámetro (p. ej. la geometría),
+	/// se usa ese elemento, porque la búsqueda solo mira hacia abajo.
+	/// </summary>
+	private ModelItemCollection Scope(ParamEntry entry)
 	{
 		if (!_scopeSelection.Checked)
 		{
@@ -504,7 +510,8 @@ internal sealed class ParamPane : UserControl
 		}
 
 		var scope = new ModelItemCollection();
-		scope.CopyFrom(_doc.CurrentSelection.SelectedItems);
+		var lookup = new InheritedLookup(_doc, entry);
+		scope.AddRange(_doc.CurrentSelection.SelectedItems.Select(item => lookup.Find(item)?.Owner ?? item).Distinct());
 		if (scope.Count == 0)
 		{
 			throw new InvalidOperationException("Has elegido \"Solo la selección actual\" pero no hay nada seleccionado.");
@@ -541,7 +548,7 @@ internal sealed class ParamPane : UserControl
 		try
 		{
 			Cursor = Cursors.WaitCursor;
-			_groups = SetBuilder.Analyze(_doc, entry, Scope());
+			_groups = SetBuilder.Analyze(_doc, entry, Scope(entry));
 			_values.Rows.Clear();
 			foreach (ValueGroup group in _groups)
 			{
@@ -624,7 +631,7 @@ internal sealed class ParamPane : UserControl
 		try
 		{
 			Cursor = Cursors.WaitCursor;
-			int count = SetBuilder.Create(_doc, entry, chosen, folder, _searchSets.Checked, Scope());
+			int count = SetBuilder.Create(_doc, entry, chosen, folder, _searchSets.Checked, Scope(entry));
 			_setsInfo.Text = $"Creados {count} conjuntos en la carpeta \"{folder}\" (ventana Conjuntos). " +
 				"Úsalos en Clash Detective como Selección A / Selección B.";
 		}

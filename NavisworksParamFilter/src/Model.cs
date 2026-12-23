@@ -14,6 +14,46 @@ internal sealed class FoundValue
 	public string Text;
 
 	public VariantData Data;
+
+	/// <summary>Elemento del árbol que tiene el parámetro.</summary>
+	public ModelItem Owner;
+}
+
+/// <summary>
+/// Busca un parámetro en el elemento y, si no lo tiene, en sus niveles superiores del árbol (el más cercano primero):
+/// al hacer clic en el modelo se suele seleccionar la geometría, y los parámetros de Revit están en el elemento.
+/// Recuerda lo leído porque muchos elementos comparten los mismos niveles superiores; usar uno por operación.
+/// </summary>
+internal sealed class InheritedLookup
+{
+	private readonly Document _doc;
+
+	private readonly ParamEntry _entry;
+
+	private readonly Dictionary<ModelItem, FoundValue> _cache = new Dictionary<ModelItem, FoundValue>();
+
+	public InheritedLookup(Document doc, ParamEntry entry)
+	{
+		_doc = doc;
+		_entry = entry;
+	}
+
+	/// <summary>Null si no lo tienen ni el elemento ni sus niveles superiores.</summary>
+	public FoundValue Find(ModelItem item)
+	{
+		if (item == null)
+		{
+			return null;
+		}
+
+		if (!_cache.TryGetValue(item, out FoundValue found))
+		{
+			found = Params.Find(item, _entry, _doc) ?? Find(item.Parent);
+			_cache[item] = found;
+		}
+
+		return found;
+	}
 }
 
 /// <summary>Lectura de parámetros de los elementos y búsquedas.</summary>
@@ -35,7 +75,7 @@ internal static class Params
 				if (string.Equals(property.DisplayName, entry.Name, StringComparison.OrdinalIgnoreCase) ||
 					string.Equals(property.Name, entry.Name, StringComparison.OrdinalIgnoreCase))
 				{
-					return new FoundValue { Tab = category.DisplayName, Text = Display(property.Value, item, doc), Data = property.Value };
+					return new FoundValue { Tab = category.DisplayName, Text = Display(property.Value, item, doc), Data = property.Value, Owner = item };
 				}
 			}
 		}
