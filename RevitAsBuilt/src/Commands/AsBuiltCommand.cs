@@ -33,6 +33,7 @@ public class AsBuiltCommand : IExternalCommand
 		var actions = new RevitActions
 		{
 			Tables = sheetIds => AsBuiltEngine.TableNames(doc, sheetIds),
+			Diagnose = sheetId => AsBuiltEngine.Diagnose(doc, sheetId),
 			Apply = (settings, progress) => AsBuiltEngine.Apply(doc, settings, progress)
 		};
 

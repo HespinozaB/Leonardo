@@ -27,6 +27,8 @@ internal sealed class RevitActions
 {
 	/// <summary>Tablas de las hojas (sin exportar nada).</summary>
 	public Func<IList<ElementId>, List<SheetTable>> Tables;
+	/// <summary>Informe de dónde sale cada revisión de la hoja (no cambia nada).</summary>
+	public Func<ElementId, string> Diagnose;
 	public Func<AsBuiltSettings, Action<string>, List<string>> Apply;
 }
 
@@ -459,6 +461,9 @@ internal sealed class AsBuiltForm : Form
 		_hidePrevious.Checked = true;
 		AddRow(grid, null, _hidePrevious, null, null);
 		AddHint(grid, "La tabla de revisiones queda solo con la nueva (R01, R02… se quitan de la hoja). También se ocultan nubes y etiquetas de revisión.");
+		var diagnose = SmallButton("🔍  Diagnóstico de revisiones…", (s, e) => ShowDiagnosis());
+		_tips.SetToolTip(diagnose, "Dice de dónde sale cada fila de la tabla de revisiones de la hoja activa (no cambia nada).");
+		AddRow(grid, null, diagnose, null, null);
 
 		AddSection(grid, "Tablas");
 		_hideTables.Text = "Ocultar las tablas cuyo nombre contenga…";
@@ -494,6 +499,66 @@ internal sealed class AsBuiltForm : Form
 		page.Controls.Add(grid);
 		page.Controls.Add(Title("Ocultar elementos"));
 		return page;
+	}
+
+	/// <summary>Muestra (y deja copiar) el diagnóstico de revisiones de la hoja activa, o de la primera marcada.</summary>
+	private void ShowDiagnosis()
+	{
+		SheetInfo sheet = _info.Sheets.FirstOrDefault(x => x.Id == _info.ActiveSheetId)
+			?? _info.Sheets.FirstOrDefault(x => _sheetChecked[x.Id]) ?? _info.Sheets.FirstOrDefault();
+		if (sheet == null)
+		{
+			return;
+		}
+
+		string text;
+		Cursor = Cursors.WaitCursor;
+		try
+		{
+			text = _revit.Diagnose(sheet.Id);
+		}
+		catch (Exception ex)
+		{
+			text = "No se pudo hacer el diagnóstico: " + ex.Message;
+		}
+		finally
+		{
+			Cursor = Cursors.Default;
+		}
+
+		using var dialog = new Form
+		{
+			Text = "Diagnóstico de revisiones · " + sheet,
+			Size = new Size(1000, 640),
+			StartPosition = FormStartPosition.CenterParent,
+			ShowInTaskbar = false,
+			Font = Font
+		};
+		var box = new TextBox
+		{
+			Multiline = true,
+			ReadOnly = true,
+			ScrollBars = ScrollBars.Both,
+			WordWrap = false,
+			Dock = DockStyle.Fill,
+			Font = new Font("Consolas", 9.5f),
+			Text = text.Replace("\r\n", "\n").Replace("\n", Environment.NewLine),
+			BackColor = Color.White
+		};
+		var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
+		var close = new Button { Text = "Cerrar", Size = new Size(96, 30), DialogResult = DialogResult.Cancel };
+		var copy = new Button { Text = "Copiar todo", Size = new Size(120, 30) };
+		copy.Click += (s, e) =>
+		{
+			Clipboard.SetText(box.Text);
+			copy.Text = "Copiado ✓";
+		};
+		bar.Controls.Add(close);
+		bar.Controls.Add(copy);
+		dialog.Controls.Add(box);
+		dialog.Controls.Add(bar);
+		dialog.CancelButton = close;
+		dialog.ShowDialog(this);
 	}
 
 	private void PickTable(SheetTable table)

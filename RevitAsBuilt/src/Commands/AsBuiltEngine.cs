@@ -417,6 +417,149 @@ internal static class AsBuiltEngine
 		}
 	}
 
+	/// <summary>
+	/// Informe de dónde sale cada fila de la tabla de revisiones de una hoja: revisiones de la hoja y su origen
+	/// ("Revisiones en hoja" o nubes en qué vista), tablas de revisiones del membrete con sus filtros, y parámetros del
+	/// membrete/hoja que contienen textos de revisión (si la fila es un rótulo de la familia y no una revisión de Revit).
+	/// No cambia nada.
+	/// </summary>
+	public static string Diagnose(Document doc, ElementId sheetId)
+	{
+		var sb = new StringBuilder();
+		if (!(doc.GetElement(sheetId) is ViewSheet sheet))
+		{
+			return "Elige una hoja.";
+		}
+
+		string Rev(ElementId id) => doc.GetElement(id) is Revision r
+			? $"{r.RevisionNumber} · {r.RevisionDate} · {r.Description}  [orden {r.SequenceNumber}, {(r.Issued ? "emitida" : "no emitida")}, mostrar: {r.Visibility}, id {id.Value}]"
+			: $"(id {id.Value})";
+
+		sb.AppendLine($"HOJA {sheet.SheetNumber} - {sheet.Name}   (Revit {doc.Application.VersionNumber}, addin {typeof(AsBuiltEngine).Assembly.GetName().Version})");
+		sb.AppendLine();
+
+		var additional = new HashSet<ElementId>(sheet.GetAdditionalRevisionIds());
+		var views = new Dictionary<ElementId, string> { [sheet.Id] = "la hoja" };
+		foreach (ElementId id in sheet.GetAllPlacedViews())
+		{
+			if (doc.GetElement(id) is View v)
+			{
+				views[id] = "vista colocada \"" + v.Name + "\"";
+				ElementId primary = v.GetPrimaryViewId();
+				if (primary != ElementId.InvalidElementId && doc.GetElement(primary) is View pv && !views.ContainsKey(primary))
+				{
+					views[primary] = "vista principal \"" + pv.Name + "\" (de la dependiente \"" + v.Name + "\")";
+				}
+			}
+		}
+
+		var cloudsByRev = new FilteredElementCollector(doc).OfClass(typeof(RevisionCloud)).Cast<RevisionCloud>()
+			.GroupBy(c => c.RevisionId).ToDictionary(g => g.Key, g => g.ToList());
+
+		sb.AppendLine("REVISIONES QUE REVIT ASIGNA A LA HOJA (lo que lista su tabla de revisiones):");
+		IList<ElementId> all = sheet.GetAllRevisionIds();
+		if (all.Count == 0)
+		{
+			sb.AppendLine("   (ninguna)");
+		}
+
+		foreach (ElementId id in all)
+		{
+			sb.AppendLine("   • " + Rev(id));
+			if (additional.Contains(id))
+			{
+				sb.AppendLine("       origen: marcada en \"Revisiones en hoja\"");
+			}
+
+			List<RevisionCloud> clouds = cloudsByRev.TryGetValue(id, out List<RevisionCloud> list) ? list : new List<RevisionCloud>();
+			foreach (IGrouping<ElementId, RevisionCloud> g in clouds.Where(c => views.ContainsKey(c.OwnerViewId)).GroupBy(c => c.OwnerViewId))
+			{
+				sb.AppendLine($"       origen: {g.Count()} nube(s) en {views[g.Key]}");
+			}
+
+			if (!additional.Contains(id) && !clouds.Any(c => views.ContainsKey(c.OwnerViewId)))
+			{
+				sb.AppendLine("       origen: no encontrado (¿nube en otra vista que se ve en esta hoja?)");
+			}
+		}
+
+		sb.AppendLine();
+		sb.AppendLine("TABLAS DE REVISIONES EN LA HOJA:");
+		foreach (ScheduleSheetInstance inst in new FilteredElementCollector(doc, sheet.Id).OfClass(typeof(ScheduleSheetInstance)).Cast<ScheduleSheetInstance>())
+		{
+			if (!(doc.GetElement(inst.ScheduleId) is ViewSchedule vs) || !(inst.IsTitleblockRevisionSchedule || vs.IsTitleblockRevisionSchedule))
+			{
+				continue;
+			}
+
+			sb.AppendLine($"   • {inst.Name}  (del membrete: {inst.IsTitleblockRevisionSchedule}, tabla id {vs.Id.Value})");
+			try
+			{
+				ScheduleDefinition def = vs.Definition;
+				var fields = Enumerable.Range(0, def.GetFieldCount()).Select(def.GetField).ToList();
+				sb.AppendLine("       campos: " + string.Join(" | ", fields.Select(f => f.GetName() + (f.IsHidden ? " (oculto)" : string.Empty))));
+				IList<ScheduleFilter> filters = def.GetFilters();
+				sb.AppendLine("       filtros: " + (filters.Count == 0 ? "(ninguno)" : string.Join(" | ", filters.Select(f =>
+					(fields.FirstOrDefault(x => x.FieldId == f.FieldId)?.GetName() ?? "?") + " " + f.FilterType + " \"" +
+					(f.IsStringValue ? f.GetStringValue() : f.IsIntegerValue ? f.GetIntegerValue().ToString() : f.IsDoubleValue ? f.GetDoubleValue().ToString() : "") + "\""))));
+			}
+			catch (Exception ex)
+			{
+				sb.AppendLine("       (no se pudo leer la definición: " + ex.Message + ")");
+			}
+		}
+
+		sb.AppendLine();
+		sb.AppendLine("PARÁMETROS DE LA HOJA Y DEL MEMBRETE QUE PARECEN DE REVISIÓN (si la fila R01 está aquí, es un rótulo de la familia):");
+		var revTexts = Revision.GetAllRevisionIds(doc).Select(id => doc.GetElement(id)).OfType<Revision>()
+			.SelectMany(r => new[] { r.RevisionNumber, r.RevisionDate }).Where(x => !string.IsNullOrWhiteSpace(x)).Select(Normalize).ToHashSet();
+		bool Looks(string name, string value)
+		{
+			string n = Normalize(name);
+			string v = Normalize(value);
+			return (v.Length > 0 && (revTexts.Contains(v) || v.Contains("emitido") || v.Contains("as built")))
+				|| ((n.Contains("rev") || n.Contains("fecha") || n.Contains("descrip")) && v.Length > 0);
+		}
+
+		FamilyInstance tb = ModelReader.GetTitleBlock(doc, sheet);
+		var owners = new List<(string Scope, Element Element)> { ("hoja", sheet) };
+		if (tb != null)
+		{
+			owners.Add(("membrete", tb));
+			owners.Add(("membrete (tipo " + tb.Symbol.Name + ")", tb.Symbol));
+		}
+
+		int shown = 0;
+		foreach ((string scope, Element e) in owners)
+		{
+			foreach (Parameter p in e.Parameters.Cast<Parameter>().OrderBy(x => x.Definition?.Name))
+			{
+				string value = p.StorageType == StorageType.String ? p.AsString() : p.AsValueString();
+				if (p.Definition == null || string.IsNullOrWhiteSpace(value) || !Looks(p.Definition.Name, value))
+				{
+					continue;
+				}
+
+				sb.AppendLine($"   {scope}: {p.Definition.Name} = {value}" + (p.IsReadOnly ? "  (solo lectura)" : string.Empty));
+				shown++;
+			}
+		}
+
+		if (shown == 0)
+		{
+			sb.AppendLine("   (ninguno)");
+		}
+
+		sb.AppendLine();
+		sb.AppendLine("TODAS LAS REVISIONES DEL PROYECTO (en orden):");
+		foreach (ElementId id in Revision.GetAllRevisionIds(doc))
+		{
+			sb.AppendLine("   " + Rev(id) + (all.Contains(id) ? "   ← en esta hoja" : string.Empty));
+		}
+
+		return sb.ToString();
+	}
+
 	/// <summary>Filtra la tabla de revisiones para que muestre solo la revisión indicada (por fecha y descripción, o por número).</summary>
 	private static bool FilterToRevision(ViewSchedule schedule, Revision rev)
 	{
