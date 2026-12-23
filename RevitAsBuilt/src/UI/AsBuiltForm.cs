@@ -102,7 +102,7 @@ internal sealed class AsBuiltForm : Form
 
 	private void BuildLayout()
 	{
-		Text = $"EMASY · Membrete As-Built {typeof(AsBuiltForm).Assembly.GetName().Version.ToString(2)}  —  " + _info.DocumentTitle;
+		Text = $"EMASY · Membrete As-Built {typeof(AsBuiltForm).Assembly.GetName().Version.ToString(3)}  —  " + _info.DocumentTitle;
 		StartPosition = FormStartPosition.CenterScreen;
 		Size = new Size(1400, 860);
 		MinimumSize = new Size(1050, 680);

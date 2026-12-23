@@ -235,7 +235,29 @@ internal static class AsBuiltEngine
 		}
 
 		Dictionary<ElementId, List<ScheduleSheetInstance>> index = ModelReader.ByOwnerView<ScheduleSheetInstance>(doc, s.SheetIds);
-		var sheetViews = sheets.ToDictionary(x => x.Id, x => new List<ElementId>(x.GetAllPlacedViews()) { x.Id });
+
+		// Vistas donde puede haber nubes que "cuentan" para la hoja: la hoja, sus vistas colocadas y, si alguna es
+		// dependiente, su vista principal (las nubes de la principal se ven en la dependiente).
+		var sheetViews = new Dictionary<ElementId, List<ElementId>>();
+		foreach (ViewSheet sheet in sheets)
+		{
+			var views = new List<ElementId> { sheet.Id };
+			foreach (ElementId id in sheet.GetAllPlacedViews())
+			{
+				views.Add(id);
+				if (doc.GetElement(id) is View v)
+				{
+					ElementId primary = v.GetPrimaryViewId();
+					if (primary != ElementId.InvalidElementId)
+					{
+						views.Add(primary);
+					}
+				}
+			}
+
+			sheetViews[sheet.Id] = views.Distinct().ToList();
+		}
+
 		Dictionary<ElementId, List<RevisionCloud>> clouds = ModelReader.ByOwnerView<RevisionCloud>(doc,
 			sheetViews.Values.SelectMany(v => v).Distinct().ToList());
 		foreach (ViewSheet sheet in sheets)
@@ -255,9 +277,11 @@ internal static class AsBuiltEngine
 	}
 
 	/// <summary>
-	/// Deja en la tabla de revisiones de cada hoja solo la revisión nueva (AB). Las demás se quitan de la hoja; si alguna
-	/// sigue apareciendo porque tiene nubes en la hoja o en sus vistas, la tabla de revisiones del membrete se filtra
-	/// para mostrar solo esa revisión (eso vale para todas las hojas con ese membrete).
+	/// Deja en la tabla de revisiones de cada hoja solo la revisión nueva (AB):
+	/// 1) se quitan las demás de "Revisiones en hoja";
+	/// 2) las que la hoja sigue teniendo por nubes (en la hoja o en sus vistas) pasan sus nubes a AB (quedan ocultas);
+	/// 3) se comprueba hoja por hoja; solo si aún queda alguna, se filtra la tabla de revisiones del membrete.
+	/// El resumen dice qué hojas siguen mostrando otra revisión y por qué.
 	/// </summary>
 	private static void ApplyPreviousRevisions(Document doc, AsBuiltSettings s, List<ViewSheet> sheets, Revision newRevision,
 		RevisionPlan plan, List<string> report)
@@ -267,10 +291,10 @@ internal static class AsBuiltEngine
 			return;
 		}
 
+		var keepOf = new Dictionary<ElementId, ElementId>();
 		int removedFrom = 0;
-		var needFilter = new List<(ViewSheet Sheet, ElementId Keep)>();
-		var filterTargets = new Dictionary<ElementId, ElementId>();
-		var conflicts = new HashSet<ElementId>();
+		int moved = 0;
+		var failedClouds = new List<string>();
 		foreach (ViewSheet sheet in sheets)
 		{
 			ElementId keep = newRevision?.Id ?? (plan.Current.TryGetValue(sheet.Id, out ElementId c) ? c : ElementId.InvalidElementId);
@@ -279,52 +303,26 @@ internal static class AsBuiltEngine
 				continue;
 			}
 
+			keepOf[sheet.Id] = keep;
 			ICollection<ElementId> ids = sheet.GetAdditionalRevisionIds();
 			var only = ids.Where(id => id == keep).ToList();
-			if (only.Count != ids.Count)
+			if (!ids.Contains(keep) && newRevision != null)
+			{
+				only.Add(keep);
+			}
+
+			if (only.Count != ids.Count || !ids.All(only.Contains))
 			{
 				sheet.SetAdditionalRevisionIds(only);
 				removedFrom++;
 			}
 
-			if (plan.FromClouds.TryGetValue(sheet.Id, out HashSet<ElementId> clouds) && clouds.Any(id => id != keep))
-			{
-				needFilter.Add((sheet, keep));
-				foreach (ElementId schedule in plan.Schedules[sheet.Id])
-				{
-					if (filterTargets.TryGetValue(schedule, out ElementId other) && other != keep)
-					{
-						conflicts.Add(schedule);
-					}
-
-					filterTargets[schedule] = keep;
-				}
-			}
-		}
-
-		int filtered = 0;
-		var filteredOk = new HashSet<ElementId>();
-		foreach (KeyValuePair<ElementId, ElementId> entry in filterTargets)
-		{
-			if (!conflicts.Contains(entry.Key) && doc.GetElement(entry.Key) is ViewSchedule schedule
-				&& doc.GetElement(entry.Value) is Revision rev && FilterToRevision(schedule, rev))
-			{
-				filtered++;
-				filteredOk.Add(entry.Key);
-			}
-		}
-
-		// Si la tabla del membrete no se pudo filtrar, las nubes de revisiones anteriores de esa hoja pasan a la revisión
-		// nueva (quedan ocultas): así la hoja deja de "tener" R01, R02…
-		int moved = 0;
-		foreach ((ViewSheet sheet, ElementId keep) in needFilter)
-		{
-			List<ElementId> schedules = plan.Schedules[sheet.Id];
-			if (schedules.Count > 0 && schedules.All(filteredOk.Contains))
+			if (!(plan.FromClouds.TryGetValue(sheet.Id, out HashSet<ElementId> fromClouds) && fromClouds.Any(id => id != keep)))
 			{
 				continue;
 			}
 
+			Revision target = doc.GetElement(keep) as Revision;
 			foreach (RevisionCloud cloud in plan.Clouds[sheet.Id].Select(id => doc.GetElement(id)).OfType<RevisionCloud>())
 			{
 				if (cloud.RevisionId == keep || !(doc.GetElement(cloud.RevisionId) is Revision old))
@@ -332,27 +330,91 @@ internal static class AsBuiltEngine
 					continue;
 				}
 
-				bool issued = old.Issued;
+				// Una revisión emitida bloquea sus nubes: se des-emite un momento y se vuelve a dejar como estaba.
+				bool oldIssued = old.Issued;
+				bool targetIssued = target?.Issued ?? false;
 				try
 				{
 					old.Issued = false;
+					if (target != null)
+					{
+						target.Issued = false;
+					}
+
 					cloud.RevisionId = keep;
 					moved++;
 				}
-				catch (Exception)
+				catch (Exception ex)
 				{
+					failedClouds.Add($"{sheet.SheetNumber}: nube de {old.RevisionNumber} ({ex.Message})");
 				}
 				finally
 				{
-					old.Issued = issued;
+					old.Issued = oldIssued;
+					if (target != null)
+					{
+						target.Issued = targetIssued;
+					}
 				}
 			}
 		}
 
-		report.Add($"Revisiones anteriores quitadas de {removedFrom} hoja(s); queda solo la {(newRevision != null ? "nueva" : "actual")}." +
-			(filtered > 0 ? $" {filtered} tabla(s) de revisiones del membrete filtrada(s) porque había nubes de revisiones anteriores (afecta a las hojas con ese membrete)." : string.Empty) +
-			(moved > 0 ? $" {moved} nube(s) de revisiones anteriores pasadas a la revisión nueva." : string.Empty) +
-			(conflicts.Count > 0 ? " Algunas hojas con el mismo membrete tienen revisiones actuales distintas: no se filtró su tabla." : string.Empty));
+		// Comprobación real: una sola regeneración para todas las hojas.
+		doc.Regenerate();
+		var still = new List<ViewSheet>();
+		foreach (ViewSheet sheet in sheets)
+		{
+			if (keepOf.TryGetValue(sheet.Id, out ElementId keep) && sheet.GetAllRevisionIds().Any(id => id != keep))
+			{
+				still.Add(sheet);
+			}
+		}
+
+		// Último recurso: filtrar la tabla de revisiones del membrete (afecta a todas las hojas con ese membrete).
+		int filtered = 0;
+		var filterTargets = new Dictionary<ElementId, ElementId>();
+		var conflicts = new HashSet<ElementId>();
+		foreach (ViewSheet sheet in still)
+		{
+			foreach (ElementId schedule in plan.Schedules[sheet.Id])
+			{
+				if (filterTargets.TryGetValue(schedule, out ElementId other) && other != keepOf[sheet.Id])
+				{
+					conflicts.Add(schedule);
+				}
+
+				filterTargets[schedule] = keepOf[sheet.Id];
+			}
+		}
+
+		foreach (KeyValuePair<ElementId, ElementId> entry in filterTargets)
+		{
+			if (!conflicts.Contains(entry.Key) && doc.GetElement(entry.Key) is ViewSchedule schedule
+				&& doc.GetElement(entry.Value) is Revision rev && FilterToRevision(schedule, rev))
+			{
+				filtered++;
+			}
+		}
+
+		report.Add($"Revisiones anteriores: quitadas de \"Revisiones en hoja\" en {removedFrom} hoja(s)" +
+			(moved > 0 ? $"; {moved} nube(s) de revisiones anteriores pasadas a {(newRevision?.RevisionNumber ?? "la actual")}" : string.Empty) + ".");
+		if (still.Count == 0)
+		{
+			report.Add("Comprobado: todas las hojas marcadas muestran solo la revisión nueva.");
+		}
+		else
+		{
+			string Names(ViewSheet sh) => string.Join(", ", sh.GetAllRevisionIds().Where(id => id != keepOf[sh.Id])
+				.Select(id => (doc.GetElement(id) as Revision)?.RevisionNumber ?? "?"));
+			report.Add($"{still.Count} hoja(s) siguen teniendo revisiones anteriores (por nubes que no se pudieron mover): " +
+				string.Join("; ", still.Take(8).Select(sh => $"{sh.SheetNumber} → {Names(sh)}")) + (still.Count > 8 ? "…" : string.Empty) +
+				(filtered > 0 ? $". Se filtró la tabla de revisiones de {filtered} membrete(s) para mostrar solo la nueva." : ". La tabla del membrete no se pudo filtrar."));
+		}
+
+		if (failedClouds.Count > 0)
+		{
+			report.Add("Nubes que Revit no dejó cambiar: " + string.Join("; ", failedClouds.Take(5)) + (failedClouds.Count > 5 ? "…" : string.Empty));
+		}
 	}
 
 	/// <summary>Filtra la tabla de revisiones para que muestre solo la revisión indicada (por fecha y descripción, o por número).</summary>

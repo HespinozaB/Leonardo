@@ -6,6 +6,11 @@ Pasa los planos a As-Built en un solo paso: agrega la revisión AB, deja solo es
 
 ## Pestañas
 
+## Novedades 1.9.1 (ocultar revisiones anteriores, corregido)
+* Antes se filtraba primero la tabla de revisiones del membrete, pero Revit puede ignorar ese filtro en la tabla que vive dentro del membrete, y entonces R01 seguía apareciendo. Ahora primero se pasan a AB las nubes de revisiones anteriores de cada hoja, incluidas las de la vista principal de una vista dependiente colocada. Si una revisión está emitida, se des-emite un momento y luego se vuelve a emitir.
+* Después se **comprueba hoja por hoja** (una sola regeneración). El filtro de la tabla solo se usa si todavía queda alguna revisión anterior.
+* El resumen final dice qué hojas siguen mostrando otra revisión, cuál es, y qué nubes Revit no dejó cambiar.
+
 ## Novedades 1.9 (simplificado)
 * Se quitó la **etiqueta AS-BUILT** (paso, tipo de texto, vista del plano): el asistente queda en 4 pasos **Hojas › Membrete › Ocultar › Revisar y aplicar**.
 * Se quitó **Visibilidad del membrete** (parámetros Sí/No) del paso Ocultar; tampoco se leen al abrir.
