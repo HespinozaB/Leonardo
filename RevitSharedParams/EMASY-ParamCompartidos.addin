@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>EMASY Parametros Compartidos</Name>
+    <Assembly>EMASY-ParamCompartidos-2027\RevitSharedParams.dll</Assembly>
+    <AddInId>4B9E6C21-5F7A-4D83-9E2B-A61C0D7F3E58</AddInId>
+    <FullClassName>RevitSharedParams.App</FullClassName>
+    <VendorId>EMASY</VendorId>
+    <VendorDescription>EMASY - Parametros compartidos</VendorDescription>
+  </AddIn>
+</RevitAddIns>
