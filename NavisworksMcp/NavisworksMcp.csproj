@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <AssemblyName>NavisworksMcp</AssemblyName>
+    <NavisworksYear Condition="'$(NavisworksYear)' == ''">2027</NavisworksYear>
+    <DefineConstants>$(DefineConstants);NW$(NavisworksYear)</DefineConstants>
+    <!-- Desde 2026 los responsables de Clash son objetos Assignee (antes, texto). -->
+    <DefineConstants Condition="$(NavisworksYear) &gt;= 2026">$(DefineConstants);CLASH_ASSIGNEE</DefineConstants>
+    <RootNamespace>NavisworksMcp</RootNamespace>
+    <TargetFramework>net48</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>11.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>EMASY</Product>
+    <Company>EMASY</Company>
+    <Description>Servidor MCP (Model Context Protocol) dentro de Navisworks $(NavisworksYear): expone el modelo a Claude y a otros clientes MCP.</Description>
+    <!-- Navisworks carga Plugins\<Nombre>\<Nombre>.dll: la carpeta debe llamarse como el ensamblado. -->
+    <OutputPath>bin\$(Configuration)\$(NavisworksYear)\NavisworksMcp\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist/**;installer/**;bridge/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Ensamblados de referencia de Navisworks 2027 (no se copian a la salida). -->
+    <!-- 2023: se compila contra la versión base (20.0.1382.63); el paquete de Speckle trae la de una actualización. -->
+    <PackageDownload Condition="'$(NavisworksYear)' == '2023'" Include="Chuongmep.Navis.Api.Autodesk.Navisworks.Api" Version="[2023.0.0]" />
+    <PackageDownload Condition="'$(NavisworksYear)' == '2023'" Include="Chuongmep.Navis.Api.Autodesk.Navisworks.Clash" Version="[2023.0.0]" />
+    <Reference Condition="'$(NavisworksYear)' == '2023'" Include="Autodesk.Navisworks.Api">
+      <HintPath>$(NuGetPackageRoot)chuongmep.navis.api.autodesk.navisworks.api\2023.0.0\ref\Autodesk.Navisworks.Api.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Condition="'$(NavisworksYear)' == '2023'" Include="Autodesk.Navisworks.Clash">
+      <HintPath>$(NuGetPackageRoot)chuongmep.navis.api.autodesk.navisworks.clash\2023.0.0\ref\Autodesk.Navisworks.Clash.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <PackageReference Condition="'$(NavisworksYear)' != '2023'" Include="Speckle.Navisworks.API" Version="$(NavisworksYear).0.0" PrivateAssets="all" ExcludeAssets="runtime" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+
+</Project>
